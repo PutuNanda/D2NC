@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Audio Separator</title>
+  <link rel="stylesheet" href="/public/style.css">
+</head>
+<body>
+  <main class="panel">
+    <header>
+      <p class="eyebrow">PTERODACTYL · CPU</p>
+      <h1>Audio Separator</h1>
+      <p class="intro">Upload audio, jalankan pemisahan, lalu unduh hasilnya.</p>
+    </header>
+
+    <section class="card">
+      <h2>1. Upload audio</h2>
+      <form id="upload-form">
+        <label class="dropzone" for="audio-files">
+          <span class="upload-icon">↑</span>
+          <span>Pilih satu atau beberapa file audio</span>
+          <small>WAV, MP3, M4A, FLAC, OGG, AAC</small>
+        </label>
+        <input id="audio-files" name="files" type="file" accept="audio/*,.flac,.ogg,.aiff,.alac" multiple required>
+        <button type="submit">Upload file</button>
+        <div id="upload-progress-wrap" class="upload-progress-wrap" hidden aria-live="polite">
+          <div class="upload-progress-heading"><span id="upload-progress-label">Menunggu upload...</span><strong id="upload-progress-percent">0%</strong></div>
+          <div class="upload-progress-track"><div id="upload-progress-bar"></div></div>
+        </div>
+      </form>
+      <p id="selected-files" class="selected-files">Belum ada file yang dipilih.</p>
+      <p id="message" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>2. Proses dengan AI</h2>
+      <label for="input-file">File di uploads</label>
+      <select id="input-file"><option value="">Belum ada file</option></select>
+      <label>Pilih model (boleh lebih dari satu)</label>
+      <div id="model-list" class="model-list" aria-live="polite"></div>
+      <button id="separate" type="button">Mulai proses CPU</button>
+      <p id="job-status">Siap.</p>
+      <p id="install-status">Memeriksa runtime dan model saat server mulai...</p>
+    </section>
+
+    <section class="card">
+      <div class="section-title"><h2>3. Hasil di downloads</h2><button id="refresh" class="secondary" type="button">Muat ulang</button></div>
+      <ul id="downloads"><li class="empty">Belum ada hasil.</li></ul>
+    </section>
+  </main>
+  <script src="/public/script.js" defer></script>
+</body>
+</html>
