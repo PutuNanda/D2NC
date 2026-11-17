@@ -12,9 +12,12 @@ let catalog = [];
 const jobs = new Map();
 const chosenFiles = new Map();
 const pickerSelection = new Map();
+const hiddenFilePaths = new Set();
 let pendingUploads = [];
 let signedInEmail = "";
 let pickerPath = "";
+let dismissedJobs = new Set();
+let dismissedJobsStorageKey = "";
 
 const fmtBytes = (n) => {
   if (!Number.isFinite(n) || n <= 0) return "0 B";
@@ -43,6 +46,25 @@ function updateStorage(storage) {
     : `${fmtBytes(used)} / ${storage.capacity_gb} GB`;
   $("#storage-detail").textContent = storage.unlimited ? "Unlimited storage" : "Workspace storage capacity";
   $("#storage-meter").style.width = storage.unlimited ? "0%" : `${Math.min(100, used / Math.max(capacity, 1) * 100)}%`;
+}
+
+function loadDismissedJobs(email) {
+  dismissedJobsStorageKey = `d2nc-dismissed-jobs:${email.toLowerCase()}`;
+  try {
+    const saved = JSON.parse(localStorage.getItem(dismissedJobsStorageKey) || "[]");
+    dismissedJobs = new Set(Array.isArray(saved) ? saved : []);
+  } catch {
+    dismissedJobs = new Set();
+  }
+}
+
+function dismissJob(jobId) {
+  dismissedJobs.add(jobId);
+  jobs.delete(jobId);
+  try {
+    localStorage.setItem(dismissedJobsStorageKey, JSON.stringify([...dismissedJobs]));
+  } catch { /* the notification is still dismissed for this page session */ }
+  renderJobs([...jobs.values()]);
 }
 
 function openUploadManager() {
@@ -170,6 +192,7 @@ function renderFiles() {
 }
 
 function renderJobs(items) {
+  items = items.filter((job) => !dismissedJobs.has(job.id));
   jobsList.replaceChildren();
   if (!items.length) {
     const empty = document.createElement("p");
@@ -194,12 +217,13 @@ function renderJobs(items) {
     state.className = `job-state ${job.status}`;
     state.textContent = job.status;
     row.append(meta, state);
-    for (const path of job.output_paths || []) {
-      const link = document.createElement("a");
-      link.className = "button button-subtle";
-      link.href = `/api/files/download?path=${encodeURIComponent(path)}`;
-      link.textContent = "Download";
-      row.append(link);
+    if (["complete", "failed"].includes(job.status)) {
+      const dismiss = document.createElement("button");
+      dismiss.className = "button button-subtle";
+      dismiss.type = "button";
+      dismiss.textContent = "Dismiss";
+      dismiss.onclick = () => dismissJob(job.id);
+      row.append(dismiss);
     }
     jobsList.append(row);
   }
@@ -208,7 +232,14 @@ function renderJobs(items) {
 async function refresh() {
   const [data, files] = await Promise.all([req("/api/dashboard"), req("/api/files?path=uploads")]);
   $("#username").textContent = data.user.username;
+  const accountChanged = signedInEmail.toLowerCase() !== data.user.email.toLowerCase();
   signedInEmail = data.user.email;
+  if (accountChanged) {
+    loadDismissedJobs(signedInEmail);
+    hiddenFilePaths.clear();
+    chosenFiles.clear();
+    jobs.clear();
+  }
   $("#monitor-link").classList.toggle("hidden", data.user.status !== "admin");
   updateStorage(data.storage);
   $("#active-users").textContent = `${data.active_users} active user${data.active_users === 1 ? "" : "s"}`;
@@ -217,10 +248,16 @@ async function refresh() {
   catalog = data.models;
   const globalModel = $("#global-model");
   globalModel.replaceChildren(...catalog.map((model) => new Option(model.name, model.file)));
+  const existingFiles = [...chosenFiles].filter(([path]) => !hiddenFilePaths.has(path));
   chosenFiles.clear();
-  for (const file of files.items) chosenFiles.set(file.path, file);
+  for (const [path, file] of existingFiles) chosenFiles.set(path, file);
+  for (const file of files.items) {
+    if (!hiddenFilePaths.has(file.path)) chosenFiles.set(file.path, file);
+  }
   renderFiles();
-  for (const job of data.jobs) jobs.set(job.id, job);
+  for (const job of data.jobs) {
+    if (!dismissedJobs.has(job.id)) jobs.set(job.id, job);
+  }
   renderJobs([...jobs.values()]);
   updateAiStatus(data.ai_setup);
   await renderUploadQueue();
@@ -295,7 +332,10 @@ $("#choose-files").addEventListener("click", async () => {
 $("#close-picker").addEventListener("click", () => $("#audio-picker").close());
 $("#add-picked-files").addEventListener("click", () => {
   chosenFiles.clear();
-  for (const [path, file] of pickerSelection) chosenFiles.set(path, file);
+  for (const [path, file] of pickerSelection) {
+    hiddenFilePaths.delete(path);
+    chosenFiles.set(path, file);
+  }
   renderFiles();
   $("#audio-picker").close();
 });
@@ -354,25 +394,16 @@ uploadChannel?.addEventListener("message", (event) => {
 });
 window.addEventListener("storage", () => void renderUploadQueue());
 
-$("#refresh-files").addEventListener("click", () => refresh().catch((error) => showMessage(jobMessage, error.message, true)));
-$("#delete-selected-files").addEventListener("click", async () => {
+$("#remove-selected-files").addEventListener("click", () => {
   const selected = [...fileChoices.querySelectorAll("input[type=checkbox]:checked")];
-  if (!selected.length) return showMessage(jobMessage, "Select one or more files to delete.", true);
-  const names = selected.map((checkbox) => chosenFiles.get(checkbox.dataset.path)?.name || checkbox.dataset.path);
-  if (!confirm(`Permanently delete ${names.length} selected file(s)?`)) return;
-  try {
-    for (const checkbox of selected) {
-      await req("/api/files/action", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete", path: checkbox.dataset.path }),
-      });
-    }
-    await refresh();
-    showMessage(jobMessage, `${names.length} file(s) deleted.`);
-  } catch (error) {
-    await refresh().catch(() => {});
-    showMessage(jobMessage, error.message, true);
+  if (!selected.length) return showMessage(jobMessage, "Select one or more files to remove from this list.", true);
+  for (const checkbox of selected) {
+    const path = checkbox.dataset.path;
+    hiddenFilePaths.add(path);
+    chosenFiles.delete(path);
   }
+  renderFiles();
+  showMessage(jobMessage, `${selected.length} file(s) removed from this list. The files remain in your workspace.`);
 });
 $("#apply-global-model").addEventListener("click", () => {
   for (const select of fileChoices.querySelectorAll("select[data-model-for]")) select.value = $("#global-model").value;
@@ -409,7 +440,7 @@ try {
   });
   socket.on("active-time:update", (data) => { $("#active-time").textContent = data.active_time; });
   socket.on("job:update", (job) => {
-    jobs.set(job.id, job);
+    if (!dismissedJobs.has(job.id)) jobs.set(job.id, job);
     renderJobs([...jobs.values()]);
     if (job.status === "complete") refresh().catch(() => {});
   });
