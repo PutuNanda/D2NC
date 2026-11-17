@@ -6,10 +6,10 @@
   <title>Account · D2NC Studios</title>
   <link rel="stylesheet" href="/public/style.css">
   <link rel="stylesheet" href="/public/account.css">
-</head>
+<link rel="stylesheet" href="/public/navigation.css"></head>
 <body class="account-page">
   <div class="app-shell">
-    <aside id="sidebar" class="sidebar">
+    <aside id="sidebar" class="sidebar" inert aria-hidden="true">
       <div class="brand"><span class="brand-mark">D</span><span>D2NC Studios</span></div>
       <nav>
         <a class="nav-link" href="/">Overview</a>
@@ -21,10 +21,10 @@
       <div class="sidebar-bottom"><button id="logout" class="text-button">Sign out</button></div>
     </aside>
     <main class="main-area">
-      <header class="topbar"><button id="menu-toggle" class="icon-button">☰</button><div class="topbar-spacer"></div><button id="account-link" class="account-chip"><img src="/api/account/profile" alt=""><span id="username">Account</span></button></header>
+      <header class="topbar"><button id="menu-toggle" class="icon-button">&#9776;</button><div class="topbar-spacer"></div><button id="account-link" class="account-chip"><img src="/api/account/profile" alt=""><span id="username">Account</span></button></header>
       <div class="content">
         <section class="welcome-row"><div><p class="eyebrow">PROFILE AND SECURITY</p><h1>Account</h1><p class="muted">Manage your profile picture, username, and password.</p></div></section>
-        <section class="card account-profile-card"><p class="eyebrow">PROFILE PICTURE</p><h2>Update your picture</h2><form id="profile-form" class="form-grid"><div class="field"><label for="profile-file">PNG image, up to 5 MB</label><input id="profile-file" type="file" accept="image/png" required></div><div class="field"><label>&nbsp;</label><button class="button">Upload picture</button></div></form><p id="profile-message" class="inline-message"></p></section>
+        <section class="card account-profile-card"><p class="eyebrow">PROFILE PICTURE</p><h2>Update your picture</h2><form id="profile-form" class="form-grid"><div class="field"><label for="profile-file">Choose an image file, up to 10 MB. It will be saved as PNG.</label><input id="profile-file" type="file" accept="image/*" required></div><div class="field"><label>&nbsp;</label><button class="button">Upload picture</button></div></form><p id="profile-message" class="inline-message"></p></section>
         <section class="card"><p class="eyebrow">DISPLAY NAME</p><h2>Change username</h2><p id="email" class="muted"></p><form id="username-form" class="form-grid"><div class="field"><label for="new-username">New username</label><input id="new-username" pattern="[A-Za-z0-9_ ]{1,40}" required></div><div class="field"><label for="username-password">Confirm with your password</label><input id="username-password" type="password" required></div><div class="field"><button class="button">Save username</button></div></form><p id="username-message" class="inline-message"></p></section>
         <section class="card"><p class="eyebrow">PASSWORD</p><h2>Change password</h2><form id="password-form" class="form-grid"><div class="field"><label for="current-password">Current password</label><input id="current-password" type="password" required></div><div class="field"><label for="new-password">New password (8 characters minimum)</label><input id="new-password" type="password" minlength="8" required></div><div class="field"><button class="button">Update password</button></div></form><p id="password-message" class="inline-message"></p></section>
       </div>

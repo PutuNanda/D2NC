@@ -71,7 +71,7 @@ def _metadata_delete(user, relative):
         metadata_path(user).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
 
-def record_upload(user, path):
+def record_upload(user, path, extra=None):
     with METADATA_LOCK:
         root = user_root(user)
         relative = path.resolve().relative_to(root).as_posix()
@@ -81,8 +81,20 @@ def record_upload(user, path):
             "size": path.stat().st_size,
             "extension": path.suffix.lower(),
             "uploaded_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            **(extra or {}),
         }
         metadata_path(user).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+
+def find_upload(user, upload_id, upload_index):
+    with METADATA_LOCK:
+        for relative, details in _read_metadata(user).items():
+            if details.get("upload_id") != upload_id or details.get("upload_index") != upload_index:
+                continue
+            path = safe_path(user, relative)
+            if path.is_file():
+                return {"name": path.name, "path": path.relative_to(user_root(user)).as_posix()}
+    return None
 
 
 def safe_path(user, relative=""):

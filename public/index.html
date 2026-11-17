@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>D2NC Studios</title><link rel="stylesheet" href="/public/style.css"><link rel="stylesheet" href="/public/dashboard.css">
-</head>
+<link rel="stylesheet" href="/public/navigation.css"></head>
 <body>
   <div class="app-shell">
-    <aside id="sidebar" class="sidebar">
+    <aside id="sidebar" class="sidebar" inert aria-hidden="true">
       <div class="brand"><span class="brand-mark">D</span><span>D2NC Studios</span></div>
       <nav><a class="nav-link active" href="/">Overview</a><a class="nav-link" href="/file-manager">File manager</a><a class="nav-link" href="/settings">Settings</a><a id="monitor-link" class="nav-link hidden" href="/system-monitor">System monitoring</a></nav>
       <div class="sidebar-bottom"><button id="logout" class="text-button">Sign out</button></div>
     </aside>
     <main class="main-area">
       <header class="topbar">
-        <button id="menu-toggle" class="icon-button" aria-label="Toggle navigation">☰</button>
+        <button id="menu-toggle" class="icon-button" aria-label="Toggle navigation">&#9776;</button>
         <div class="topbar-spacer"></div>
         <span class="presence"><i></i><span id="active-users">0 active users</span></span>
         <button id="account-link" class="account-chip"><img id="avatar" src="/api/account/profile" alt=""><span id="username">Account</span></button>
@@ -29,14 +29,17 @@
           <div class="section-heading"><div><p class="eyebrow">UPLOADS</p><h2>Add audio files</h2></div><span class="muted">Audio formats only</span></div>
           <label class="dropzone" for="audio-files"><span class="upload-mark">↑</span><strong>Choose one or more audio files</strong><small>WAV, MP3, M4A, FLAC, OGG, AAC, WMA, AIFF</small></label>
           <input id="audio-files" type="file" accept="audio/*,.flac,.ogg,.aiff,.alac" multiple hidden>
+          <div id="upload-staging-list" class="file-choices" aria-live="polite"></div>
+          <div class="action-row"><button id="upload-start" class="button" type="button" disabled>Upload selected files</button><button id="open-upload-manager" class="button button-subtle" type="button">Open upload manager</button></div>
           <div id="upload-progress-wrap" class="upload-progress-wrap" hidden><div class="progress-heading"><span id="upload-progress-label">Preparing upload</span><strong id="upload-progress-percent">0%</strong></div><div class="meter"><span id="upload-progress-bar"></span></div></div>
+          <div id="upload-queue-list" class="jobs-list" aria-live="polite"></div>
           <p id="upload-message" class="inline-message" aria-live="polite"></p>
         </section>
         <section class="card">
           <div class="section-heading"><div><p class="eyebrow">SEPARATION</p><h2>Choose files and models</h2></div><button id="refresh-files" class="button button-subtle">Refresh files</button></div>
-          <div class="global-model-row"><label for="global-model">Default model for selected files</label><select id="global-model"></select><button id="apply-global-model" class="button button-subtle" type="button">Apply to every file</button><button id="choose-files" class="button button-subtle" type="button">Browse workspace</button></div>
+          <div class="global-model-row"><label for="global-model">Default model for selected files</label><select id="global-model"></select><button id="apply-global-model" class="button button-subtle" type="button">Apply to every file</button><button id="choose-files" class="button button-subtle" type="button">Browse files</button></div>
           <div id="file-choices" class="file-choices"><p class="muted">Loading files…</p></div>
-          <div class="action-row"><button id="start-jobs" class="button">Start separation</button><span id="ai-status" class="muted"></span></div>
+          <div class="action-row"><button id="start-jobs" class="button" disabled>Start separation</button><button id="delete-selected-files" class="button button-subtle" type="button">Delete selected</button><span id="ai-status" class="muted"></span></div>
           <p id="job-message" class="inline-message" aria-live="polite"></p>
         </section>
         <section class="card">
@@ -47,6 +50,6 @@
     </main>
   </div>
   <dialog id="audio-picker" class="picker-dialog"><div class="picker-content"><div class="section-heading"><div><p class="eyebrow">WORKSPACE FILES</p><h2>Choose audio files</h2></div><button id="close-picker" class="button button-subtle" type="button">Close</button></div><div id="picker-crumbs" class="breadcrumbs"></div><div id="picker-list" class="picker-list"></div><div class="action-row"><button id="add-picked-files" class="button" type="button">Add selected files</button><span id="picker-count" class="muted">No files selected</span></div></div></dialog>
-  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script><script src="/public/script.js" defer></script>
+  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script><script src="/public/upload_store.js" defer></script><script src="/public/script.js" defer></script>
 </body>
 </html>

@@ -10,6 +10,7 @@ from datetime import datetime
 
 import file_manager
 import settings
+import ai_runtime
 
 
 class WorkerManager:
@@ -98,12 +99,12 @@ class WorkerManager:
                 raise RuntimeError("The selected audio file no longer exists.")
             output.mkdir(parents=True, exist_ok=True)
             model_file = job["model"]
-            model_path = settings.BASE_DIR / "models" / model_file
+            model_path = settings.MODEL_DIR / model_file
             args = [executable, "--model_filename", model_file, "--output_dir", str(output),
                     "--output_format", "wav", "--model_file_dir", str(model_path.parent)]
             args.append(str(source))
             env = os.environ.copy()
-            if settings.get_config()["compute_device"] == "CPU":
+            if ai_runtime.snapshot().get("device", "CPU") == "CPU":
                 env["CUDA_VISIBLE_DEVICES"] = ""
             result = subprocess.run(args, capture_output=True, text=True, env=env)
             if result.returncode:

@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
+MODEL_DIR = Path(os.environ.get("MODEL_FILE_DIR", str(BASE_DIR / "models"))).expanduser().resolve()
 CREDENTIALS_DIR = BASE_DIR / "credentials"
 ENV_PATH = CREDENTIALS_DIR / ".env"
 

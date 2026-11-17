@@ -41,16 +41,10 @@ CREDENTIALS_DIR = BASE_DIR / "credentials"
 USERS_PATH = CREDENTIALS_DIR / "main_users.json"
 TEMP_UUID_PATH = CREDENTIALS_DIR / "temporary_uuid.json"
 FEEDBACK_PATH = CREDENTIALS_DIR / "feedback.json"
-MODEL_DIR = Path(os.environ.get("MODEL_FILE_DIR", str(BASE_DIR / "models")))
+MODEL_DIR = settings.MODEL_DIR
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"}
-FALLBACK_MODELS = [
-    {"file": "htdemucs_6s.yaml", "name": "Demucs v4: htdemucs_6s", "outputs": 6,
-     "stems": "vocals, drums, bass, guitar, piano, other"},
-    {"file": "MDX23C-8KFFT-InstVoc_HQ.ckpt", "name": "MDX23C Model: MDX23C-InstVoc HQ", "outputs": 2,
-     "stems": "vocals, instrumental"},
-    {"file": "melband_roformer_inst_v2.ckpt", "name": "Roformer Model: MelBand Roformer Kim | Inst V2 by Unwa", "outputs": 2,
-     "stems": "instrumental, vocals"},
-]
+FALLBACK_MODELS = ai_runtime.MODEL_CATALOG
+UPLOAD_LOCK = threading.RLock()
 
 CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
 PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -395,6 +389,12 @@ def index():
     return send_from_directory(PUBLIC_DIR, filename)
 
 
+@app.get("/upload-manager")
+@require_user
+def upload_manager_page():
+    return send_from_directory(PUBLIC_DIR, "upload_manager.html")
+
+
 @app.get("/public/<path:filename>")
 def public_file(filename):
     return send_from_directory(PUBLIC_DIR, filename)
@@ -531,35 +531,61 @@ def upload_audio():
     incoming = request.files.getlist("files") or request.files.getlist("file")
     if not incoming:
         return jsonify(error="Choose audio files before uploading."), 400
-    folder = file_manager.safe_path(user, "uploads")
-    used = _used_bytes(user)
-    capacity = float(user.get("storage_capacity_gb", 10))
-    capacity_bytes = 0 if capacity == 0 else int(capacity * (1024 ** 3))
-    prepared = []
-    for item in incoming:
-        filename = _safe_audio_name(item.filename)
-        if not filename:
-            return jsonify(error="Only supported audio files are allowed."), 400
-        item.stream.seek(0, os.SEEK_END)
-        size = item.stream.tell()
-        item.stream.seek(0)
-        if not _is_supported_audio_upload(item, Path(filename).suffix.lower()):
-            return jsonify(error=f"{filename} does not contain a supported audio file format."), 400
-        prepared.append((item, filename, size))
-    if capacity_bytes and used + file_worker.reserved_bytes(user["folder_name"]) + sum(size for _item, _name, size in prepared) > capacity_bytes:
-        return jsonify(error="Not enough storage available for this upload."), 413
-    saved = []
-    for item, filename, _size in prepared:
-        target = folder / filename
-        stem, suffix, number = target.stem, target.suffix, 2
-        while target.exists():
-            target = folder / f"{stem}_{number}{suffix}"
-            number += 1
-        item.save(target)
-        used += target.stat().st_size
-        file_manager.record_upload(user, target)
-        saved.append({"name": target.name, "path": target.relative_to(file_manager.user_root(user)).as_posix()})
-    return jsonify(files=saved, storage=_storage_info(user)), 201
+    upload_id = str(request.form.get("upload_id", "")).strip()
+    if upload_id:
+        try:
+            upload_id = uuid.UUID(upload_id).hex
+        except ValueError:
+            return jsonify(error="Invalid upload identifier."), 400
+        indexes = request.form.getlist("upload_index")
+        try:
+            upload_indexes = [int(value) for value in indexes]
+        except ValueError:
+            return jsonify(error="Invalid upload file index."), 400
+        if len(upload_indexes) != len(incoming) or len(set(upload_indexes)) != len(incoming) or any(index < 0 for index in upload_indexes):
+            return jsonify(error="Upload file indexes do not match the selected files."), 400
+    else:
+        upload_indexes = list(range(len(incoming)))
+
+    with UPLOAD_LOCK:
+        folder = file_manager.safe_path(user, "uploads")
+        used = _used_bytes(user)
+        capacity = float(user.get("storage_capacity_gb", 10))
+        capacity_bytes = 0 if capacity == 0 else int(capacity * (1024 ** 3))
+        prepared = []
+        saved_by_index = {}
+        for item, index in zip(incoming, upload_indexes):
+            if upload_id:
+                prior = file_manager.find_upload(user, upload_id, index)
+                if prior:
+                    saved_by_index[index] = prior
+                    prepared.append((item, index, None, 0))
+                    continue
+            filename = _safe_audio_name(item.filename)
+            if not filename:
+                return jsonify(error="Only supported audio files are allowed."), 400
+            item.stream.seek(0, os.SEEK_END)
+            size = item.stream.tell()
+            item.stream.seek(0)
+            if not _is_supported_audio_upload(item, Path(filename).suffix.lower()):
+                return jsonify(error=f"{filename} does not contain a supported audio file format."), 400
+            prepared.append((item, index, filename, size))
+        incoming_size = sum(size for _item, _index, filename, size in prepared if filename)
+        if capacity_bytes and incoming_size and used + file_worker.reserved_bytes(user["folder_name"]) + incoming_size > capacity_bytes:
+            return jsonify(error="Not enough storage available for this upload."), 413
+        for item, index, filename, _size in prepared:
+            if not filename:
+                continue
+            target = folder / filename
+            stem, suffix, number = target.stem, target.suffix, 2
+            while target.exists():
+                target = folder / f"{stem}_{number}{suffix}"
+                number += 1
+            item.save(target)
+            file_manager.record_upload(user, target, {"upload_id": upload_id, "upload_index": index} if upload_id else None)
+            saved_by_index[index] = {"name": target.name, "path": target.relative_to(file_manager.user_root(user)).as_posix()}
+        saved = [saved_by_index[index] for index in upload_indexes]
+        return jsonify(files=saved, storage=_storage_info(user)), 201
 
 
 @app.get("/api/files")
@@ -652,6 +678,9 @@ def separate_audio():
     if not runtime["installed"]:
         detail = runtime.get("error") or runtime.get("status") or "AI runtime is unavailable."
         return jsonify(error=detail), 409
+    if not runtime.get("models_ready"):
+        detail = runtime.get("error") or runtime.get("status") or "Separation models are still being prepared."
+        return jsonify(error=detail), 409
     requested_device = ai_runtime.selected_device()
     if runtime.get("device") and runtime["device"] != requested_device:
         return jsonify(error="The compute device setting has changed. Restart the server to apply it before starting new jobs."), 409
@@ -707,19 +736,31 @@ def change_password():
 def change_profile():
     user = current_user()
     image = request.files.get("profile")
-    if not image or image.mimetype != "image/png":
-        return jsonify(error="Choose a PNG profile image."), 400
+    if not image or not image.filename:
+        return jsonify(error="Choose an image file for your profile photo."), 400
     image.stream.seek(0, os.SEEK_END)
     size = image.stream.tell()
     image.stream.seek(0)
-    if size > 5 * 1024 * 1024:
-        return jsonify(error="Profile image must be 5 MB or smaller."), 413
-    header = image.stream.read(8)
-    image.stream.seek(0)
-    if header != b"\x89PNG\r\n\x1a\n":
-        return jsonify(error="The selected file is not a valid PNG image."), 400
-    image.save(file_manager.profile_path(user))
-    return jsonify(ok=True)
+    if size > 10 * 1024 * 1024:
+        return jsonify(error="Profile image must be 10 MB or smaller."), 413
+    from io import BytesIO
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    try:
+        with Image.open(image.stream) as source:
+            if source.width * source.height > 50_000_000:
+                return jsonify(error="This image is too large to use as a profile photo."), 413
+            source.load()
+            normalized = ImageOps.exif_transpose(source)
+            normalized.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+            mode = "RGBA" if "A" in normalized.getbands() or "transparency" in normalized.info else "RGB"
+            converted = normalized.convert(mode)
+            output = BytesIO()
+            converted.save(output, format="PNG", optimize=True)
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return jsonify(error="The selected file is not a supported image."), 400
+    target = file_manager.profile_path(user)
+    target.write_bytes(output.getvalue())
+    return jsonify(ok=True, format="png")
 
 
 @app.get("/api/account/profile")

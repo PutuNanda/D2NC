@@ -7,7 +7,7 @@ let selected = new Set();
 let clipboard = [];
 
 const formatBytes = (n) => {
-  if (n == null) return "—";
+  if (n == null) return "-";
   const units = ["B", "KB", "MB", "GB"];
   const index = n ? Math.min(Math.floor(Math.log(n) / Math.log(1024)), 3) : 0;
   return `${(n / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
@@ -77,7 +77,7 @@ function renderItems(items) {
     name.textContent = item.name;
     const details = document.createElement("small");
     const date = item.uploaded_at || item.modified_at;
-    details.textContent = `${item.type === "folder" ? "Folder" : item.extension || "File"} · ${item.type === "folder" ? "—" : formatBytes(item.size)} · ${date ? new Date(date).toLocaleString() : ""}`;
+    details.textContent = `${item.type === "folder" ? "Folder" : item.extension || "File"} | ${item.type === "folder" ? "-" : formatBytes(item.size)} | ${date ? new Date(date).toLocaleString() : ""}`;
     title.append(name, details);
     row.append(icon, title);
     if (item.type === "file") {
@@ -191,8 +191,8 @@ $("#zip-selected").onclick = () => selected.size ? zipItems([...selected]) : sho
 $("#move-selected").onclick = () => selected.size ? moveItems([...selected]) : showMessage("Select one or more items first.", true);
 $("#delete-selected").onclick = () => selected.size ? deleteItems([...selected]) : showMessage("Select one or more items first.", true);
 $("#logout").onclick = async () => { try { await requestJSON("/api/logout", { method: "POST" }); } finally { location.replace("/"); } };
-$("#account-link").onclick = () => location.assign("/account");
-$("#menu-toggle").onclick = () => $("#sidebar").classList.toggle("open");
+
+
 requestJSON("/api/me").then((data) => {
   $("#username").textContent = data.user.username;
   $("#storage-short").textContent = data.storage.unlimited ? `${formatBytes(data.storage.used_bytes)} used` : `${formatBytes(data.storage.used_bytes)} / ${data.storage.capacity_gb} GB`;
@@ -200,3 +200,5 @@ requestJSON("/api/me").then((data) => {
 }).catch(() => {});
 try { io({ transports: ["websocket"] }); } catch { /* active user presence is unavailable without Socket.IO */ }
 openFolder("");
+(() => { const script = document.createElement("script"); script.src = "/public/navigation.js"; document.body.append(script); })();
+

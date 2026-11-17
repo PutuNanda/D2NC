@@ -1,13 +1,19 @@
 const $ = (selector) => document.querySelector(selector);
 const fileInput = $("#audio-files");
 const uploadMessage = $("#upload-message");
+const uploadStaging = $("#upload-staging-list");
+const uploadQueueList = $("#upload-queue-list");
 const jobMessage = $("#job-message");
 const fileChoices = $("#file-choices");
 const jobsList = $("#jobs-list");
+const uploadStore = window.D2NCUploadStore;
+const uploadChannel = "BroadcastChannel" in window ? new BroadcastChannel("d2nc-audio-uploads") : null;
 let catalog = [];
 const jobs = new Map();
 const chosenFiles = new Map();
 const pickerSelection = new Map();
+let pendingUploads = [];
+let signedInEmail = "";
 let pickerPath = "";
 
 const fmtBytes = (n) => {
@@ -39,13 +45,104 @@ function updateStorage(storage) {
   $("#storage-meter").style.width = storage.unlimited ? "0%" : `${Math.min(100, used / Math.max(capacity, 1) * 100)}%`;
 }
 
+function openUploadManager() {
+  const manager = window.open("/upload-manager", "d2nc-upload-manager", "popup=yes,width=620,height=760,resizable=yes,scrollbars=yes");
+  if (manager) manager.focus();
+  return Boolean(manager);
+}
+
+function renderStagedUploads() {
+  uploadStaging.replaceChildren();
+  for (const [index, file] of pendingUploads.entries()) {
+    const row = document.createElement("div");
+    row.className = "file-choice upload-staged-row";
+    const title = document.createElement("span");
+    title.className = "file-title";
+    const name = document.createElement("strong");
+    name.textContent = file.name;
+    const meta = document.createElement("small");
+    meta.textContent = fmtBytes(file.size);
+    title.append(name, meta);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button button-subtle";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove ${file.name} from upload selection`);
+    remove.onclick = () => {
+      pendingUploads = pendingUploads.filter((_item, current) => current !== index);
+      renderStagedUploads();
+    };
+    row.append(title, remove);
+    uploadStaging.append(row);
+  }
+  $("#upload-start").disabled = pendingUploads.length === 0;
+}
+
+async function renderUploadQueue() {
+  if (!uploadStore) return;
+  try {
+    const items = (await uploadStore.all()).filter((item) => item.owner_email?.toLowerCase() === signedInEmail.toLowerCase());
+    uploadQueueList.replaceChildren();
+    const active = items.filter((item) => ["queued", "uploading"].includes(item.status));
+    const current = active.find((item) => item.status === "uploading") || active[0];
+    const wrap = $("#upload-progress-wrap");
+    if (current) {
+      wrap.hidden = false;
+      $("#upload-progress-label").textContent = current.status === "uploading"
+        ? `Uploading ${current.files[0]?.name || "files"} in the upload window...`
+        : "Upload queued; starting the upload window...";
+      $("#upload-progress-percent").textContent = current.status === "uploading" ? `${current.progress || 0}%` : "Queued";
+      $("#upload-progress-bar").style.width = `${current.progress || 0}%`;
+    } else {
+      wrap.hidden = true;
+    }
+    for (const task of items.sort((a, b) => b.created_at.localeCompare(a.created_at))) {
+      const row = document.createElement("div");
+      row.className = "job-row upload-queue-row";
+      const details = document.createElement("div");
+      details.className = "job-meta";
+      const title = document.createElement("strong");
+      title.textContent = task.files.map((file) => file.name).join(", ");
+      const status = document.createElement("small");
+      status.className = "muted";
+      status.textContent = task.status === "uploading" ? `Uploading | ${task.progress || 0}%` : (task.error || task.status);
+      details.append(title, status);
+      row.append(details);
+      const badge = document.createElement("span");
+      badge.className = `job-state ${task.status === "complete" ? "complete" : task.status === "failed" ? "failed" : ""}`;
+      badge.textContent = task.status === "complete" ? "uploaded" : task.status;
+      row.append(badge);
+      if (["complete", "failed", "blocked"].includes(task.status)) {
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "button button-subtle";
+        dismiss.textContent = "Dismiss";
+        dismiss.onclick = async () => {
+          await uploadStore.remove(task.id);
+          uploadChannel?.postMessage({ type: "upload-updated" });
+          void renderUploadQueue();
+        };
+        row.append(dismiss);
+      }
+      uploadQueueList.append(row);
+    }
+  } catch (error) {
+    showMessage(uploadMessage, `Could not read the upload queue: ${error.message}`, true);
+  }
+}
+
+function updateAiStatus(state) {
+  $("#ai-status").textContent = state?.error || state?.status || "AI runtime is not ready.";
+  $("#start-jobs").disabled = !state?.models_ready;
+}
+
 function renderFiles() {
   fileChoices.replaceChildren();
   const audioFiles = [...chosenFiles.values()].filter((item) => item.type === "file" && item.audio);
   if (!audioFiles.length) {
     const empty = document.createElement("p");
     empty.className = "muted";
-    empty.textContent = "There are no audio files in uploads yet.";
+    empty.textContent = "No audio files are selected. Use Browse files to choose audio from anywhere in your workspace.";
     fileChoices.append(empty);
     return;
   }
@@ -60,12 +157,12 @@ function renderFiles() {
     const name = document.createElement("strong");
     name.textContent = file.name;
     const meta = document.createElement("small");
-    meta.textContent = `${fmtBytes(file.size)} · ${file.extension} · ${file.uploaded_at ? new Date(file.uploaded_at).toLocaleDateString() : "Audio file"}`;
+    meta.textContent = `${fmtBytes(file.size)} | ${file.extension} | ${file.uploaded_at ? new Date(file.uploaded_at).toLocaleDateString() : "Audio file"}`;
     title.append(name, meta);
     const select = document.createElement("select");
     select.dataset.modelFor = file.path;
     for (const model of catalog) {
-      select.add(new Option(`${model.name}${model.downloaded ? "" : " · downloads on first use"}`, model.file));
+      select.add(new Option(`${model.name}${model.downloaded ? "" : " | preparing at startup"}`, model.file));
     }
     row.append(checkbox, title, select);
     fileChoices.append(row);
@@ -90,8 +187,8 @@ function renderJobs(items) {
     name.textContent = job.input.split("/").pop();
     const detail = document.createElement("small");
     detail.className = "muted";
-    const position = job.status === "queued" ? ` · Queue ${job.queue_position || "…"}` : "";
-    detail.textContent = `${job.model}${position}${job.error ? ` · ${job.error}` : ""}`;
+    const position = job.status === "queued" ? ` | Queue ${job.queue_position || "..."}` : "";
+    detail.textContent = `${job.model}${position}${job.error ? ` | ${job.error}` : ""}`;
     meta.append(name, detail);
     const state = document.createElement("span");
     state.className = `job-state ${job.status}`;
@@ -111,6 +208,7 @@ function renderJobs(items) {
 async function refresh() {
   const [data, files] = await Promise.all([req("/api/dashboard"), req("/api/files?path=uploads")]);
   $("#username").textContent = data.user.username;
+  signedInEmail = data.user.email;
   $("#monitor-link").classList.toggle("hidden", data.user.status !== "admin");
   updateStorage(data.storage);
   $("#active-users").textContent = `${data.active_users} active user${data.active_users === 1 ? "" : "s"}`;
@@ -119,11 +217,13 @@ async function refresh() {
   catalog = data.models;
   const globalModel = $("#global-model");
   globalModel.replaceChildren(...catalog.map((model) => new Option(model.name, model.file)));
+  chosenFiles.clear();
   for (const file of files.items) chosenFiles.set(file.path, file);
   renderFiles();
   for (const job of data.jobs) jobs.set(job.id, job);
   renderJobs([...jobs.values()]);
-  $("#ai-status").textContent = data.ai_setup?.error || data.ai_setup?.status || "AI runtime is not ready.";
+  updateAiStatus(data.ai_setup);
+  await renderUploadQueue();
 }
 
 function drawPickerBreadcrumbs(path) {
@@ -200,62 +300,80 @@ $("#add-picked-files").addEventListener("click", () => {
   $("#audio-picker").close();
 });
 
-fileInput.addEventListener("change", async () => {
-  if (!fileInput.files.length) return;
-  const files = [...fileInput.files].map((file) => ({ name: file.name, size: file.size }));
-  try {
-    const result = await req("/api/storage/check-upload", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ files }),
-    });
-    if (!result.allowed) throw new Error(result.error || "Not enough storage available.");
-    uploadFiles([...fileInput.files]);
-  } catch (error) {
-    showMessage(uploadMessage, error.message, true);
+fileInput.addEventListener("change", () => {
+  if (fileInput.files.length) {
+    pendingUploads.push(...fileInput.files);
     fileInput.value = "";
+    showMessage(uploadMessage, `${pendingUploads.length} file(s) selected. Remove any file before uploading if needed.`);
+    renderStagedUploads();
   }
 });
 
-function uploadFiles(files) {
-  const body = new FormData();
-  for (const file of files) body.append("files", file);
-  const wrap = $("#upload-progress-wrap");
-  const bar = $("#upload-progress-bar");
-  const label = $("#upload-progress-label");
-  const percent = $("#upload-progress-percent");
-  wrap.hidden = false;
-  bar.style.width = "0%";
-  percent.textContent = "0%";
-  label.textContent = "Uploading audio files…";
-  showMessage(uploadMessage, "");
-  const xhr = new XMLHttpRequest();
-  xhr.open("POST", "/api/upload");
-  xhr.upload.onprogress = (event) => {
-    if (!event.lengthComputable) return;
-    const value = Math.round(event.loaded / event.total * 100);
-    bar.style.width = `${value}%`;
-    percent.textContent = `${value}%`;
-    label.textContent = `${fmtBytes(event.loaded)} of ${fmtBytes(event.total)}`;
-  };
-  xhr.onload = async () => {
-    let data = {};
-    try { data = JSON.parse(xhr.responseText); } catch { /* response may be empty */ }
-    if (xhr.status < 200 || xhr.status >= 300) {
-      showMessage(uploadMessage, data.error || `Upload failed (${xhr.status}).`, true);
-      label.textContent = "Upload failed";
-      return;
-    }
-    bar.style.width = "100%";
-    percent.textContent = "100%";
-    label.textContent = "Upload complete";
-    showMessage(uploadMessage, `${data.files.length} file(s) added to uploads.`);
-    fileInput.value = "";
-    await refresh();
-  };
-  xhr.onerror = () => showMessage(uploadMessage, "Upload failed because the connection was interrupted.", true);
-  xhr.send(body);
-}
+$("#open-upload-manager").addEventListener("click", () => {
+  if (!openUploadManager()) showMessage(uploadMessage, "Allow pop-ups for this site to open the upload manager.", true);
+});
+
+$("#upload-start").addEventListener("click", async () => {
+  if (!pendingUploads.length) return;
+  const managerOpened = openUploadManager();
+  try {
+    if (!uploadStore) throw new Error("This browser cannot save the upload queue. Use a recent version of Chrome, Edge, or Firefox.");
+    if (!signedInEmail) signedInEmail = (await req("/api/me")).user.email;
+    const files = pendingUploads.map((file) => ({ name: file.name, size: file.size }));
+    const id = crypto.randomUUID?.().replaceAll("-", "")
+      || `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, "0").slice(0, 32);
+    const task = {
+      id,
+      owner_email: signedInEmail,
+      status: "queued",
+      progress: 0,
+      error: null,
+      created_at: new Date().toISOString(),
+      files: pendingUploads.map((file) => ({
+        name: file.name, type: file.type, size: file.size, lastModified: file.lastModified, blob: file,
+      })),
+    };
+    await uploadStore.put(task);
+    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+    pendingUploads = [];
+    renderStagedUploads();
+    await renderUploadQueue();
+    uploadChannel?.postMessage({ type: "upload-queued" });
+    showMessage(uploadMessage, managerOpened
+      ? `${files.length} file(s) queued. They will keep uploading in the separate upload window while you browse or refresh this page.`
+      : `${files.length} file(s) are saved in the queue. Allow pop-ups, then click Open upload manager to start them.`);
+    refresh().catch(() => {});
+  } catch (error) {
+    showMessage(uploadMessage, error.message, true);
+  }
+});
+
+uploadChannel?.addEventListener("message", (event) => {
+  void renderUploadQueue();
+  if (event.data?.task?.status === "complete") refresh().catch(() => {});
+});
+window.addEventListener("storage", () => void renderUploadQueue());
 
 $("#refresh-files").addEventListener("click", () => refresh().catch((error) => showMessage(jobMessage, error.message, true)));
+$("#delete-selected-files").addEventListener("click", async () => {
+  const selected = [...fileChoices.querySelectorAll("input[type=checkbox]:checked")];
+  if (!selected.length) return showMessage(jobMessage, "Select one or more files to delete.", true);
+  const names = selected.map((checkbox) => chosenFiles.get(checkbox.dataset.path)?.name || checkbox.dataset.path);
+  if (!confirm(`Permanently delete ${names.length} selected file(s)?`)) return;
+  try {
+    for (const checkbox of selected) {
+      await req("/api/files/action", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", path: checkbox.dataset.path }),
+      });
+    }
+    await refresh();
+    showMessage(jobMessage, `${names.length} file(s) deleted.`);
+  } catch (error) {
+    await refresh().catch(() => {});
+    showMessage(jobMessage, error.message, true);
+  }
+});
 $("#apply-global-model").addEventListener("click", () => {
   for (const select of fileChoices.querySelectorAll("select[data-model-for]")) select.value = $("#global-model").value;
 });
@@ -281,8 +399,6 @@ $("#start-jobs").addEventListener("click", async () => {
 $("#logout").addEventListener("click", async () => {
   try { await req("/api/logout", { method: "POST" }); } finally { location.replace("/"); }
 });
-$("#account-link").addEventListener("click", () => location.assign("/account"));
-$("#menu-toggle").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
 
 try {
   const socket = io({ transports: ["websocket"] });
@@ -297,7 +413,12 @@ try {
     renderJobs([...jobs.values()]);
     if (job.status === "complete") refresh().catch(() => {});
   });
-  socket.on("ai:status", (state) => { $("#ai-status").textContent = state.error || state.status; });
+  socket.on("ai:status", (state) => {
+    updateAiStatus(state);
+    if (state.models_ready) refresh().catch(() => {});
+  });
 } catch { /* the REST API remains usable when a browser blocks the websocket client */ }
 
 refresh().catch((error) => showMessage(jobMessage, error.message, true));
+(() => { const script = document.createElement("script"); script.src = "/public/navigation.js"; document.body.append(script); })();
+

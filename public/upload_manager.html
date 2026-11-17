@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Upload manager - D2NC Studios</title>
+  <link rel="stylesheet" href="/public/style.css">
+  <link rel="stylesheet" href="/public/upload_manager.css">
+</head>
+<body>
+  <main class="upload-manager-page">
+    <section class="card">
+      <p class="eyebrow">BACKGROUND UPLOADS</p>
+      <h1>Upload manager</h1>
+      <p class="muted">Uploads continue here while you browse or refresh the main page. Keep this window open until they finish.</p>
+      <p id="manager-status" class="inline-message" aria-live="polite">Checking queued uploads...</p>
+      <div id="manager-queue" class="manager-queue"></div>
+    </section>
+  </main>
+  <script src="/public/upload_store.js"></script>
+  <script src="/public/upload_manager.js"></script>
+</body>
+</html>

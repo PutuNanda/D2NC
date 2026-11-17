@@ -92,7 +92,7 @@ function update(data) {
   $("#gpu-value").textContent = gpuDevices.length ? `${gpuLoad.toFixed(1)}%` : "No GPU detected";
   $("#vram-value").textContent = gpuDevices.length ? `${formatBytes(vramUsed)} / ${formatBytes(vramTotal)}` : "Unavailable";
   $("#disk-value").textContent = `${formatBytes(data.disk_used_bytes)} / ${formatBytes(data.disk_total_bytes)}`;
-  $("#network-value").textContent = `Down ${formatBytes(data.network_rx_bytes_per_second)}/s · Up ${formatBytes(data.network_tx_bytes_per_second)}/s`;
+  $("#network-value").textContent = `Down ${formatBytes(data.network_rx_bytes_per_second)}/s | Up ${formatBytes(data.network_tx_bytes_per_second)}/s`;
   $("#updated-at").textContent = `Updated ${new Date(data.timestamp * 1000).toLocaleTimeString()}`;
 
   const details = $("#device-details");
@@ -129,5 +129,7 @@ $("#logout").onclick = async () => {
   try { await requestJSON("/api/logout", { method: "POST" }); }
   finally { location.replace("/"); }
 };
-$("#account-link").onclick = () => location.assign("/account");
-$("#menu-toggle").onclick = () => $("#sidebar").classList.toggle("open");
+
+
+(() => { const script = document.createElement("script"); script.src = "/public/navigation.js"; document.body.append(script); })();
+
