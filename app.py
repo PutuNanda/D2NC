@@ -1,178 +1,398 @@
-"""Small Pterodactyl web server for audio uploads and CPU separation."""
+"""D2NC Studios web application."""
 
+import functools
+import hashlib
+import json
+import logging
+import math
 import os
 import re
-import sys
+import secrets
 import shutil
-import subprocess
+import sys
+import sysconfig
 import threading
 import uuid
-import importlib.util
-import logging
+import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
+
+from cryptography.fernet import Fernet, InvalidToken
+from flask import Flask, abort, jsonify, make_response, redirect, request, send_file, send_from_directory, session
+from flask_socketio import SocketIO, disconnect, emit, join_room
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
+
+import file_manager
+import ai_runtime
+import settings
+import system_monitoring
+from worker import file_worker
 
 BASE_DIR = Path(__file__).resolve().parent
 LOCAL_SITE_PACKAGES = BASE_DIR / ".local" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+USER_BIN_DIR = (Path(sysconfig.get_path("scripts", scheme="nt_user")) if os.name == "nt"
+                else Path.home() / ".local" / "bin")
 if LOCAL_SITE_PACKAGES.is_dir():
     sys.path.insert(0, str(LOCAL_SITE_PACKAGES))
-
-from flask import Flask, jsonify, request, send_from_directory
-from werkzeug.utils import secure_filename
-
-PUBLIC_DIR = BASE_DIR / "public"
-UPLOAD_DIR = BASE_DIR / "uploads"
-DOWNLOAD_DIR = BASE_DIR / "downloads"
-MODEL_DIR = Path(os.environ.get("MODEL_FILE_DIR", str(BASE_DIR / "models")))
-PIP_TEMP_DIR = BASE_DIR / ".pip-tmp"
-USER_BIN_DIR = Path.home() / ".local" / "bin"
-AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"}
-
-# Hide any host GPU from PyTorch and ONNX Runtime. The AI always runs on CPU.
-os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ["PATH"] = str(USER_BIN_DIR) + os.pathsep + os.environ.get("PATH", "")
+PUBLIC_DIR = BASE_DIR / "public"
+CREDENTIALS_DIR = BASE_DIR / "credentials"
+USERS_PATH = CREDENTIALS_DIR / "main_users.json"
+TEMP_UUID_PATH = CREDENTIALS_DIR / "temporary_uuid.json"
+FEEDBACK_PATH = CREDENTIALS_DIR / "feedback.json"
+MODEL_DIR = Path(os.environ.get("MODEL_FILE_DIR", str(BASE_DIR / "models")))
+AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"}
+FALLBACK_MODELS = [
+    {"file": "htdemucs_6s.yaml", "name": "Demucs v4: htdemucs_6s", "outputs": 6,
+     "stems": "vocals, drums, bass, guitar, piano, other"},
+    {"file": "MDX23C-8KFFT-InstVoc_HQ.ckpt", "name": "MDX23C Model: MDX23C-InstVoc HQ", "outputs": 2,
+     "stems": "vocals, instrumental"},
+    {"file": "melband_roformer_inst_v2.ckpt", "name": "Roformer Model: MelBand Roformer Kim | Inst V2 by Unwa", "outputs": 2,
+     "stems": "instrumental, vocals"},
+]
 
-for folder in (PUBLIC_DIR, UPLOAD_DIR, DOWNLOAD_DIR, MODEL_DIR, PIP_TEMP_DIR):
-    folder.mkdir(parents=True, exist_ok=True)
+CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
+PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
+file_manager.WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+MODEL_DIR.mkdir(parents=True, exist_ok=True)
+env_values = settings.ensure_env_file()
+if "ENCRYPTION_KEY" not in env_values:
+    env_values["ENCRYPTION_KEY"] = Fernet.generate_key().decode("ascii")
+if "FLASK_SECRET_KEY" not in env_values:
+    env_values["FLASK_SECRET_KEY"] = secrets.token_urlsafe(48)
+settings.write_env_file(env_values)
+FERNET = Fernet(env_values["ENCRYPTION_KEY"].encode("ascii"))
 
 app = Flask(__name__, static_folder=None)
-app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_MB", "500")) * 1024 * 1024
+app.config.update(
+    SECRET_KEY=env_values["FLASK_SECRET_KEY"],
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "").casefold() in {"1", "true", "yes"},
+    MAX_CONTENT_LENGTH=int(os.environ.get("MAX_UPLOAD_MB", "500")) * 1024 * 1024,
+)
+socketio = SocketIO(app, async_mode="threading", cors_allowed_origins=None)
+logger = logging.getLogger("d2nc")
+USERS_LOCK = threading.RLock()
+TEMP_LOCK = threading.RLock()
+ACTIVE_SOCKETS = {}
+ACTIVE_STARTED = {}
+ACTIVE_LOCK = threading.RLock()
+MONITOR_SUBSCRIBERS = set()
+MONITOR_LOCK = threading.RLock()
 
 
-class DashboardPollLogFilter(logging.Filter):
-    def filter(self, record):
-        return "/api/dashboard" not in record.getMessage()
+def _write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
 
 
-logging.getLogger("werkzeug").addFilter(DashboardPollLogFilter())
-
-JOB = {"running": False, "status": "Siap.", "input": None, "error": None}
-JOB_LOCK = threading.Lock()
-AI_SETUP = {"installing": False, "installed": bool(shutil.which("audio-separator")), "status": "Siap."}
-AI_SETUP_LOCK = threading.Lock()
-FALLBACK_MODELS = [
-    {"file": "htdemucs_6s.yaml", "arch": "Demucs", "name": "Demucs v4: htdemucs_6s", "featured": True, "stems": "vocals, drums, bass, guitar, piano, other"},
-    {"file": "MDX23C-8KFFT-InstVoc_HQ.ckpt", "arch": "MDXC", "name": "MDX23C Model: MDX23C-InstVoc HQ", "featured": True, "stems": "vocals, instrumental"},
-    {"file": "melband_roformer_inst_v2.ckpt", "arch": "MDXC", "name": "Roformer Model: MelBand Roformer Kim | Inst V2 by Unwa", "featured": True, "stems": "instrumental, vocals"},
-]
-MODEL_SETUP = {"running": False, "ready": False, "status": "Menunggu server dimulai.", "current": None, "error": None}
-MODEL_SETUP_LOCK = threading.Lock()
+def _read_json(path, fallback):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return fallback
 
 
-def safe_audio_name(raw_name):
-    name = secure_filename(Path(raw_name or "").name)
+_write_json(TEMP_UUID_PATH, {})
+
+
+def load_users():
+    if not USERS_PATH.exists():
+        return []
+    with USERS_LOCK:
+        try:
+            encrypted = USERS_PATH.read_bytes()
+            data = json.loads(FERNET.decrypt(encrypted).decode("utf-8"))
+            return data if isinstance(data, list) else []
+        except (InvalidToken, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            logger.error("Could not decrypt credentials/main_users.json: %s", exc)
+            raise RuntimeError("The encrypted user database cannot be opened. Check credentials/.env.") from exc
+
+
+def save_users(users):
+    with USERS_LOCK:
+        encrypted = FERNET.encrypt(json.dumps(users, ensure_ascii=False, indent=2).encode("utf-8"))
+        temporary = USERS_PATH.with_suffix(".json.tmp")
+        temporary.write_bytes(encrypted)
+        temporary.replace(USERS_PATH)
+        try:
+            USERS_PATH.chmod(0o600)
+        except OSError:
+            pass
+
+
+def _public_user(user):
+    return {key: user.get(key) for key in ("email", "username", "status", "folder_name", "storage_capacity_gb", "created_at")}
+
+
+def get_user_by_email(email):
+    return next((user for user in load_users() if user.get("email", "").casefold() == str(email or "").casefold()), None)
+
+
+def current_user():
+    email = session.get("email")
+    if not email:
+        return None
+    return get_user_by_email(email)
+
+
+def require_user(view):
+    @functools.wraps(view)
+    def wrapped(*args, **kwargs):
+        user = current_user()
+        if user is None:
+            if request.path.startswith("/api/"):
+                return jsonify(error="Please sign in to continue."), 401
+            return redirect("/")
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def issue_temporary_uuid(user):
+    token = str(uuid.uuid4())
+    now = datetime.now().astimezone()
+    expiry = now + timedelta(days=1)
+    with TEMP_LOCK:
+        records = _read_json(TEMP_UUID_PATH, {})
+        records[token] = {
+            "email": user["email"],
+            "created_at": now.isoformat(timespec="seconds"),
+            "expires_at": expiry.isoformat(timespec="seconds"),
+            "status": user["status"],
+        }
+        _write_json(TEMP_UUID_PATH, records)
+    session["temporary_uuid"] = token
+    return token
+
+
+def active_temporary_uuid(user):
+    token = session.get("temporary_uuid")
+    with TEMP_LOCK:
+        records = _read_json(TEMP_UUID_PATH, {})
+        record = records.get(token) if token else None
+        expired = False
+        if record:
+            try:
+                expired = datetime.fromisoformat(record["expires_at"]) < datetime.now().astimezone()
+            except (KeyError, TypeError, ValueError):
+                expired = True
+        if record and not expired and record.get("email", "").casefold() == user["email"].casefold():
+            return token, record
+    token = issue_temporary_uuid(user)
+    with TEMP_LOCK:
+        record = _read_json(TEMP_UUID_PATH, {}).get(token)
+    return token, record
+
+
+def is_verified_admin(user):
+    token, record = active_temporary_uuid(user)
+    return bool(record and record.get("email", "").casefold() == user["email"].casefold()
+                and record.get("status") == "admin" and user.get("status") == "admin")
+
+
+def require_admin(view):
+    @functools.wraps(view)
+    @require_user
+    def wrapped(*args, **kwargs):
+        user = current_user()
+        if not is_verified_admin(user):
+            return jsonify(error="Administrator verification failed."), 403
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _valid_username(username):
+    value = str(username or "")
+    return bool(value.strip() and re.fullmatch(r"[A-Za-z0-9_ ]{1,40}", value))
+
+
+def _valid_email(email):
+    return bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", str(email or "")))
+
+
+def _folder_id(username, email):
+    value = f"{username.casefold()}|{email.casefold()}|{uuid.uuid4().hex}".encode("utf-8")
+    return hashlib.sha256(value).hexdigest()[:16]
+
+
+def _new_user(email, username, password, status="user", capacity=None):
+    email = str(email or "").strip()
+    username = str(username or "").strip()
+    password = str(password or "")
+    if not _valid_email(email):
+        raise ValueError("Enter a valid email address.")
+    if not _valid_username(username):
+        raise ValueError("Username may contain letters, numbers, spaces, and underscores only.")
+    if len(str(password or "")) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+    with USERS_LOCK:
+        users = load_users()
+        if any(u["email"].casefold() == email.casefold() for u in users):
+            raise ValueError("That email address is already registered.")
+        if any(u["username"].casefold() == username.casefold() for u in users):
+            raise ValueError("That username is already in use.")
+        if status not in {"admin", "user"}:
+            raise ValueError("Status must be admin or user.")
+        if capacity is None:
+            capacity = settings.get_config()["new_user_storage_gb"]
+        capacity = float(capacity)
+        if not math.isfinite(capacity) or capacity < 0:
+            raise ValueError("Storage capacity must be zero or greater.")
+        user = {
+            "email": email.strip(),
+            "username": username.strip(),
+            "status": status,
+            "password_hash": generate_password_hash(password),
+            "folder_name": _folder_id(username, email),
+            "storage_capacity_gb": capacity,
+            "created_at": datetime.now().astimezone().strftime("%A, %d %B %Y. %H:%M"),
+        }
+        users.append(user)
+        save_users(users)
+    root = file_manager.user_root(user)
+    root.joinpath("uploads").mkdir(exist_ok=True)
+    root.joinpath("workstation").mkdir(exist_ok=True)
+    return user
+
+
+def _used_bytes(user):
+    return file_manager.usage_bytes(user)
+
+
+def _storage_info(user):
+    used = _used_bytes(user)
+    capacity = float(user.get("storage_capacity_gb", 10))
+    return {
+        "used_bytes": used,
+        "capacity_gb": capacity,
+        "capacity_bytes": 0 if capacity == 0 else int(capacity * (1024 ** 3)),
+        "unlimited": capacity == 0,
+        "used_gb": used / (1024 ** 3),
+        "remaining_bytes": 0 if capacity == 0 else max(0, int(capacity * (1024 ** 3)) - used),
+    }
+
+
+def _safe_audio_name(raw_name):
+    name = secure_filename(Path(str(raw_name or "")).name)
     if not name or Path(name).suffix.lower() not in AUDIO_EXTENSIONS:
         return None
     return name
 
 
-def read_model_catalog():
-    return [dict(model) for model in FALLBACK_MODELS]
-
-
-def install_ai_runtime():
-    """Install CPU-only PyTorch and audio-separator without stopping the web server."""
-    try:
-        pip_env = os.environ.copy()
-        # Pterodactyl mounts the server volume at BASE_DIR; /tmp may be a smaller container layer.
-        pip_env.update({"TMPDIR": str(PIP_TEMP_DIR), "TMP": str(PIP_TEMP_DIR), "TEMP": str(PIP_TEMP_DIR)})
-        with AI_SETUP_LOCK:
-            AI_SETUP.update(installing=True, status="Memasang PyTorch CPU...")
-        commands = [
-            [sys.executable, "-m", "pip", "install", "--user", "--no-cache-dir", "--index-url", "https://download.pytorch.org/whl/cpu", "torch>=2.3,<3"],
-            [sys.executable, "-m", "pip", "install", "--user", "--no-cache-dir", "audio-separator[cpu]"],
-        ]
-        for command in commands:
-            proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=pip_env)
-            tail = []
-            for line in proc.stdout:
-                line = line.rstrip()
-                if line:
-                    tail.append(line)
-                    tail = tail[-5:]
-                    with AI_SETUP_LOCK:
-                        AI_SETUP["status"] = "\n".join(tail)
-            code = proc.wait()
-            if code:
-                raise RuntimeError("\n".join(tail) or f"pip keluar dengan kode {code}")
-        installed = bool(shutil.which("audio-separator"))
-        if not installed:
-            raise RuntimeError("Instalasi selesai tetapi perintah audio-separator tidak ditemukan di PATH.")
-        with AI_SETUP_LOCK:
-            AI_SETUP.update(installing=False, installed=True, status="AI CPU siap. Model akan diunduh saat pertama kali dipakai.")
-    except Exception as exc:
-        with AI_SETUP_LOCK:
-            AI_SETUP.update(installing=False, installed=bool(shutil.which("audio-separator")), status=f"Instalasi gagal: {exc}")
-
-
-def prepare_models_on_startup():
-    """Install the CPU runtime if needed, then fetch only the three configured models."""
-    with MODEL_SETUP_LOCK:
-        MODEL_SETUP.update(running=True, ready=False, status="Memeriksa runtime dan model...", error=None)
-    if not shutil.which("audio-separator"):
-        with AI_SETUP_LOCK:
-            AI_SETUP.update(installing=True, status="Runtime belum ada; memasang PyTorch CPU dan audio-separator...")
-        install_ai_runtime()
-    executable = shutil.which("audio-separator")
-    if not executable:
-        with AI_SETUP_LOCK:
-            error = AI_SETUP["status"]
-        with MODEL_SETUP_LOCK:
-            MODEL_SETUP.update(running=False, ready=False, status="Runtime AI belum siap.", error=error)
-        return
-
-    # The CLI imports audioread even though current package metadata omits it.
-    if importlib.util.find_spec("audioread") is None:
-        with MODEL_SETUP_LOCK:
-            MODEL_SETUP.update(current="audioread", status="Memasang dependensi audio yang terlewat (audioread)...")
-        pip_env = os.environ.copy()
-        pip_env.update({"TMPDIR": str(PIP_TEMP_DIR), "TMP": str(PIP_TEMP_DIR), "TEMP": str(PIP_TEMP_DIR)})
-        result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--user", "--no-cache-dir", "audioread"],
-            capture_output=True, text=True, env=pip_env,
-        )
-        if result.returncode or importlib.util.find_spec("audioread") is None:
-            error = (result.stderr or result.stdout or "Gagal memasang audioread.").strip()
-            with MODEL_SETUP_LOCK:
-                MODEL_SETUP.update(running=False, ready=False, status="Dependensi audioread gagal dipasang.", current=None, error=error[-2000:])
-            return
-
-    failures = []
+def _model_catalog():
+    catalog = []
     for model in FALLBACK_MODELS:
-        model_path = MODEL_DIR / model["file"]
-        with MODEL_SETUP_LOCK:
-            MODEL_SETUP["current"] = model["file"]
-        if model_path.is_file() and model_path.stat().st_size > 0:
-            with MODEL_SETUP_LOCK:
-                MODEL_SETUP["status"] = f"Model sudah tersedia: {model['name']}"
-            continue
-        with MODEL_SETUP_LOCK:
-            MODEL_SETUP["status"] = f"Mengunduh model: {model['name']}"
-        command = [executable, "-m", model["file"], "--model_file_dir", str(MODEL_DIR), "--download_model_only"]
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, env=os.environ.copy())
-            if result.returncode or not model_path.is_file() or model_path.stat().st_size == 0:
-                detail = (result.stderr or result.stdout or "File model tidak ditemukan setelah unduhan.").strip()
-                failures.append(f"{model['file']}: {detail[-1000:]}")
-            else:
-                with MODEL_SETUP_LOCK:
-                    MODEL_SETUP["status"] = f"Selesai mengunduh: {model['name']}"
-        except Exception as exc:
-            failures.append(f"{model['file']}: {exc}")
+        path = MODEL_DIR / model["file"]
+        catalog.append({**model, "downloaded": path.is_file() and path.stat().st_size > 0})
+    return catalog
 
-    ready = all((MODEL_DIR / model["file"]).is_file() and (MODEL_DIR / model["file"]).stat().st_size > 0 for model in FALLBACK_MODELS)
-    with MODEL_SETUP_LOCK:
-        MODEL_SETUP.update(
-            running=False,
-            ready=ready,
-            current=None,
-            status="Ketiga model siap digunakan." if ready else f"Sebagian model belum siap ({len(failures)} gagal).",
-            error="\n".join(failures) if failures else None,
-        )
+
+def _format_active_time(email):
+    with ACTIVE_LOCK:
+        started = ACTIVE_STARTED.get(email.casefold())
+    if not started:
+        return "0m"
+    minutes = max(0, int((datetime.now().timestamp() - started) // 60))
+    days, minutes = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(minutes, 60)
+    pieces = []
+    if days:
+        pieces.append(f"{days}d")
+    if hours or days:
+        pieces.append(f"{hours}h")
+    pieces.append(f"{minutes}m")
+    return " ".join(pieces)
+
+
+def _active_count():
+    with ACTIVE_LOCK:
+        return len({item["email"] for item in ACTIVE_SOCKETS.values()})
+
+
+def _is_supported_audio_upload(item, extension):
+    item.stream.seek(0)
+    head = item.stream.read(16)
+    item.stream.seek(0)
+    if extension == ".wav":
+        return head.startswith(b"RIFF") and head[8:12] == b"WAVE"
+    if extension == ".mp3":
+        return head.startswith(b"ID3") or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)
+    if extension == ".flac":
+        return head.startswith(b"fLaC")
+    if extension == ".ogg":
+        return head.startswith(b"OggS")
+    if extension in {".m4a", ".alac"}:
+        return head[4:8] == b"ftyp"
+    if extension == ".aac":
+        return len(head) > 1 and head[0] == 0xFF and head[1] & 0xF6 == 0xF0
+    if extension == ".wma":
+        return head.startswith(bytes.fromhex("3026b2758e66cf11a6d900aa0062ce6c"))
+    if extension == ".aiff":
+        return head.startswith(b"FORM") and head[8:12] in {b"AIFF", b"AIFC"}
+    return False
+
+
+def _push_job(job):
+    payload = {key: value for key, value in job.items() if key != "folder_name"}
+    payload["queue_position"] = file_worker.queue_position(job["id"])
+    socketio.emit("job:update", payload,
+                  to=f"user:{job['email'].casefold()}")
+
+
+file_worker.on_update = _push_job
+
+
+def _push_ai_setup(state):
+    socketio.emit("ai:status", state)
+
+
+ai_runtime.on_update = _push_ai_setup
+
+
+def _verify_batch_and_enqueue(user, entries):
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Choose at least one audio file to separate.")
+    if len(entries) > 100:
+        raise ValueError("Choose no more than 100 files in one batch.")
+    allowed_models = {item["file"] for item in FALLBACK_MODELS}
+    normalized = []
+    estimated = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid file selection.")
+        source = file_manager.safe_path(user, entry.get("path", ""))
+        model = entry.get("model")
+        if not isinstance(model, str):
+            raise ValueError("Choose a supported separation model for every file.")
+        if not source.is_file() or source.suffix.lower() not in AUDIO_EXTENSIONS:
+            raise ValueError("A selected audio file is missing or unsupported.")
+        if model not in allowed_models:
+            raise ValueError("Choose a supported separation model for every file.")
+        outputs = next(item["outputs"] for item in FALLBACK_MODELS if item["file"] == model)
+        estimated += source.stat().st_size * outputs
+        normalized.append({"path": source.relative_to(file_manager.user_root(user)).as_posix(), "model": model,
+                           "estimated_bytes": source.stat().st_size * outputs})
+    storage = _storage_info(user)
+    hard_limit = None
+    if not storage["unlimited"]:
+        hard_limit = storage["capacity_bytes"] + int(settings.get_config()["safety_margin_gb"] * (1024 ** 3))
+        if storage["used_bytes"] + file_worker.reserved_bytes(user["folder_name"]) >= storage["capacity_bytes"]:
+            raise ValueError("Your workspace is over its storage capacity. Remove files before starting another separation.")
+        if storage["used_bytes"] + file_worker.reserved_bytes(user["folder_name"]) + estimated > hard_limit:
+            raise ValueError("Estimated output exceeds your storage capacity and safety margin. Free space and try again.")
+    return file_worker.enqueue(user, normalized, estimated_total=estimated,
+                               used_bytes=storage["used_bytes"], hard_limit=hard_limit)
 
 
 @app.get("/")
 def index():
-    return send_from_directory(PUBLIC_DIR, "index.html")
+    user = current_user()
+    filename = "index.html" if user else "login.html"
+    return send_from_directory(PUBLIC_DIR, filename)
 
 
 @app.get("/public/<path:filename>")
@@ -180,157 +400,582 @@ def public_file(filename):
     return send_from_directory(PUBLIC_DIR, filename)
 
 
-@app.post("/api/upload")
-def upload_audio():
-    incoming = request.files.getlist("files") or request.files.getlist("file")
-    if not incoming:
-        return jsonify(error="Pilih file audio terlebih dahulu."), 400
-
-    saved = []
-    for item in incoming:
-        filename = safe_audio_name(item.filename)
-        if not filename:
-            continue
-        target = UPLOAD_DIR / filename
-        stem, suffix = target.stem, target.suffix
-        number = 2
-        while target.exists():
-            target = UPLOAD_DIR / f"{stem}_{number}{suffix}"
-            number += 1
-        item.save(target)
-        saved.append(target.name)
-
-    if not saved:
-        return jsonify(error="Tidak ada file audio yang valid."), 400
-    return jsonify(files=saved)
+@app.get("/file-manager")
+@require_user
+def file_manager_page():
+    return send_from_directory(PUBLIC_DIR, "file_manager.html")
 
 
-@app.get("/api/uploads")
-def list_uploads():
-    files = sorted(p.name for p in UPLOAD_DIR.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS)
-    return jsonify(files=files)
+@app.get("/settings")
+@require_user
+def settings_page():
+    return send_from_directory(PUBLIC_DIR, "settings.html")
 
 
-@app.get("/api/models")
-def models():
-    catalog = []
-    for model in read_model_catalog():
-        item = dict(model)
-        path = MODEL_DIR / item["file"]
-        item["downloaded"] = path.is_file() and path.stat().st_size > 0
-        catalog.append(item)
-    with MODEL_SETUP_LOCK:
-        setup = dict(MODEL_SETUP)
-    return jsonify(models=catalog, installed=bool(shutil.which("audio-separator")), setup=setup)
+@app.get("/account")
+@require_user
+def account_page():
+    return send_from_directory(PUBLIC_DIR, "account.html")
+
+
+@app.get("/system-monitor")
+@require_user
+def system_monitor_page():
+    user = current_user()
+    if not is_verified_admin(user):
+        return redirect("/")
+    return send_from_directory(PUBLIC_DIR, "system_monitor.html")
+
+
+@app.get("/api/bootstrap")
+def bootstrap():
+    return jsonify(has_users=bool(load_users()))
+
+
+@app.post("/api/register")
+def register():
+    data = request.get_json(silent=True) or {}
+    with USERS_LOCK:
+        if load_users():
+            return jsonify(error="Initial registration is closed. Sign in with an existing account."), 409
+        try:
+            user = _new_user(data.get("email", ""), data.get("username", ""), data.get("password", ""), "admin")
+        except (ValueError, TypeError) as exc:
+            return jsonify(error=str(exc)), 400
+    session.clear()
+    session["email"] = user["email"]
+    session["login_at"] = datetime.now().timestamp()
+    issue_temporary_uuid(user)
+    return jsonify(user=_public_user(user)), 201
+
+
+@app.post("/api/login")
+def login():
+    data = request.get_json(silent=True) or {}
+    identifier = str(data.get("identifier", "")).strip()
+    password = str(data.get("password", ""))
+    users = load_users()
+    user = next((u for u in users if u["email"].casefold() == identifier.casefold()
+                 or u["username"].casefold() == identifier.casefold()), None)
+    if not user or not check_password_hash(user["password_hash"], password):
+        return jsonify(error="The username, email, or password is incorrect."), 401
+    session.clear()
+    session["email"] = user["email"]
+    session["login_at"] = datetime.now().timestamp()
+    issue_temporary_uuid(user)
+    return jsonify(user=_public_user(user)), 200
+
+
+@app.post("/api/logout")
+@require_user
+def logout():
+    token = session.get("temporary_uuid")
+    with TEMP_LOCK:
+        records = _read_json(TEMP_UUID_PATH, {})
+        if token:
+            records.pop(token, None)
+            _write_json(TEMP_UUID_PATH, records)
+    session.clear()
+    return jsonify(ok=True)
+
+
+@app.get("/api/me")
+@require_user
+def api_me():
+    user = current_user()
+    token, _record = active_temporary_uuid(user)
+    return jsonify(user=_public_user(user), storage=_storage_info(user), active_time=_format_active_time(user["email"]),
+                   active_users=_active_count(), temporary_uuid=token, config=settings.get_config() if is_verified_admin(user) else None)
 
 
 @app.get("/api/dashboard")
+@require_user
 def dashboard():
-    catalog = []
-    for model in read_model_catalog():
-        item = dict(model)
-        path = MODEL_DIR / item["file"]
-        item["downloaded"] = path.is_file() and path.stat().st_size > 0
-        catalog.append(item)
-    with MODEL_SETUP_LOCK:
-        setup = dict(MODEL_SETUP)
-    with JOB_LOCK:
-        job = dict(JOB)
-    return jsonify(models=catalog, installed=bool(shutil.which("audio-separator")), setup=setup, job=job, cpu_only=True)
+    user = current_user()
+    jobs = file_worker.list_for(user["email"])
+    for job in jobs:
+        job["queue_position"] = file_worker.queue_position(job["id"])
+        job.pop("folder_name", None)
+    return jsonify(user=_public_user(user), storage=_storage_info(user), active_users=_active_count(),
+                   active_time=_format_active_time(user["email"]), models=_model_catalog(), jobs=jobs,
+                   ai_installed=bool(__import__("shutil").which("audio-separator")), ai_setup=ai_runtime.snapshot(), config=settings.get_config() if is_verified_admin(user) else None)
 
 
-@app.get("/api/ai/status")
-def ai_status():
-    with AI_SETUP_LOCK:
-        AI_SETUP["installed"] = bool(shutil.which("audio-separator"))
-        ai = dict(AI_SETUP)
-    with MODEL_SETUP_LOCK:
-        setup = dict(MODEL_SETUP)
-    return jsonify(dict(ai, models=setup))
+@app.post("/api/storage/check-upload")
+@require_user
+def check_upload_storage():
+    user = current_user()
+    data = request.get_json(silent=True) or {}
+    files = data.get("files") or []
+    if not files:
+        return jsonify(allowed=False, error="Choose at least one audio file."), 400
+    total = 0
+    for item in files:
+        if not isinstance(item, dict):
+            return jsonify(allowed=False, error="Invalid file selection."), 400
+        name = _safe_audio_name(item.get("name"))
+        size = item.get("size")
+        if not name or not isinstance(size, int) or size < 0:
+            return jsonify(allowed=False, error="Only supported audio files can be uploaded."), 400
+        total += size
+    storage = _storage_info(user)
+    if not storage["unlimited"] and storage["used_bytes"] + file_worker.reserved_bytes(user["folder_name"]) + total > storage["capacity_bytes"]:
+        return jsonify(allowed=False, storage=storage, error="Not enough storage available for this upload."), 413
+    return jsonify(allowed=True, storage=storage, incoming_bytes=total)
 
 
-@app.get("/api/downloads")
-def list_downloads():
-    files = sorted(p.name for p in DOWNLOAD_DIR.iterdir() if p.is_file())
-    return jsonify(files=files)
+@app.post("/api/upload")
+@require_user
+def upload_audio():
+    user = current_user()
+    incoming = request.files.getlist("files") or request.files.getlist("file")
+    if not incoming:
+        return jsonify(error="Choose audio files before uploading."), 400
+    folder = file_manager.safe_path(user, "uploads")
+    used = _used_bytes(user)
+    capacity = float(user.get("storage_capacity_gb", 10))
+    capacity_bytes = 0 if capacity == 0 else int(capacity * (1024 ** 3))
+    prepared = []
+    for item in incoming:
+        filename = _safe_audio_name(item.filename)
+        if not filename:
+            return jsonify(error="Only supported audio files are allowed."), 400
+        item.stream.seek(0, os.SEEK_END)
+        size = item.stream.tell()
+        item.stream.seek(0)
+        if not _is_supported_audio_upload(item, Path(filename).suffix.lower()):
+            return jsonify(error=f"{filename} does not contain a supported audio file format."), 400
+        prepared.append((item, filename, size))
+    if capacity_bytes and used + file_worker.reserved_bytes(user["folder_name"]) + sum(size for _item, _name, size in prepared) > capacity_bytes:
+        return jsonify(error="Not enough storage available for this upload."), 413
+    saved = []
+    for item, filename, _size in prepared:
+        target = folder / filename
+        stem, suffix, number = target.stem, target.suffix, 2
+        while target.exists():
+            target = folder / f"{stem}_{number}{suffix}"
+            number += 1
+        item.save(target)
+        used += target.stat().st_size
+        file_manager.record_upload(user, target)
+        saved.append({"name": target.name, "path": target.relative_to(file_manager.user_root(user)).as_posix()})
+    return jsonify(files=saved, storage=_storage_info(user)), 201
 
 
-@app.get("/downloads/<path:filename>")
-def download_file(filename):
-    return send_from_directory(DOWNLOAD_DIR, filename, as_attachment=True)
-
-
-def run_separation(input_name, model_names):
+@app.get("/api/files")
+@require_user
+def list_files():
+    user = current_user()
     try:
-        executable = shutil.which("audio-separator")
-        if not executable:
-            raise RuntimeError(
-                "audio-separator belum terpasang. Server tetap aktif; pasang dependensi AI "
-                "dan pastikan storage Pterodactyl cukup, lalu coba lagi."
-            )
+        return jsonify(file_manager.list_directory(user, request.args.get("path", "")))
+    except (ValueError, FileNotFoundError) as exc:
+        return jsonify(error=str(exc)), 400
 
-        source = UPLOAD_DIR / input_name
-        if not source.is_file():
-            raise RuntimeError("File audio tidak ditemukan di folder uploads.")
 
-        for model_name in model_names:
-            with JOB_LOCK:
-                JOB["status"] = f"Memproses {source.name} dengan {model_name}..."
-            output_folder = DOWNLOAD_DIR / f"job_{uuid.uuid4().hex[:8]}"
-            output_folder.mkdir(parents=True, exist_ok=True)
-            command = [executable, "-m", model_name, "--output_dir", str(output_folder),
-                       "--output_format", "wav", "--model_file_dir", str(MODEL_DIR), str(source)]
-            result = subprocess.run(command, capture_output=True, text=True, env=os.environ.copy())
-            if result.returncode:
-                details = (result.stderr or result.stdout or "Proses AI gagal.").strip()
-                raise RuntimeError(f"{model_name}: {details[-2500:]}")
-            for generated in output_folder.rglob("*"):
-                if generated.is_file():
-                    dest = DOWNLOAD_DIR / generated.name
-                    if dest.exists():
-                        dest = DOWNLOAD_DIR / f"{generated.stem}_{uuid.uuid4().hex[:6]}{generated.suffix}"
-                    shutil.move(str(generated), str(dest))
-            shutil.rmtree(output_folder, ignore_errors=True)
-        with JOB_LOCK:
-            JOB.update(running=False, status="Selesai. Hasil tersedia di downloads.", error=None)
-    except Exception as exc:
-        with JOB_LOCK:
-            JOB.update(running=False, status="Gagal memproses audio.", error=str(exc))
+@app.get("/api/files/preview")
+@require_user
+def preview_file():
+    user = current_user()
+    try:
+        path = file_manager.safe_path(user, request.args.get("path", ""))
+        if not path.is_file():
+            abort(404)
+        return send_file(path, conditional=True, as_attachment=False)
+    except ValueError:
+        abort(404)
+
+
+@app.get("/api/files/download")
+@require_user
+def download_user_file():
+    user = current_user()
+    try:
+        path = file_manager.safe_path(user, request.args.get("path", ""))
+        if not path.is_file():
+            abort(404)
+        return send_file(path, conditional=True, as_attachment=True)
+    except ValueError:
+        abort(404)
+
+
+@app.post("/api/files/action")
+@require_user
+def file_action():
+    user = current_user()
+    data = request.get_json(silent=True) or {}
+    action = data.get("action")
+    data["clipboard"] = session.get("clipboard", [])
+    try:
+        capacity = float(user.get("storage_capacity_gb", 10))
+        if capacity:
+            used = _used_bytes(user)
+            growth = 0
+            if action == "zip":
+                paths = data.get("paths") or [data.get("path", "")]
+                for relative in paths:
+                    source = file_manager.safe_path(user, relative)
+                    growth += sum(p.stat().st_size for p in ([source] if source.is_file() else source.rglob("*") if source.is_dir() else []) if p.is_file())
+            elif action == "paste":
+                for relative in data["clipboard"]:
+                    source = file_manager.safe_path(user, relative)
+                    growth += sum(p.stat().st_size for p in ([source] if source.is_file() else source.rglob("*") if source.is_dir() else []) if p.is_file())
+            elif action == "unzip":
+                archive = file_manager.safe_path(user, data.get("path", ""))
+                with zipfile.ZipFile(archive) as zf:
+                    growth = sum(member.file_size for member in zf.infolist() if not member.is_dir())
+            if used + file_worker.reserved_bytes(user["folder_name"]) + growth > int(capacity * (1024 ** 3)):
+                return jsonify(error="This file operation would exceed your storage capacity."), 413
+        result = file_manager.perform(user, action, data)
+        if action == "copy":
+            session["clipboard"] = result.get("clipboard", [])
+        elif action == "paste":
+            session.pop("clipboard", None)
+        return jsonify({**result, "storage": _storage_info(user)})
+    except (ValueError, OSError, FileNotFoundError, FileExistsError, zipfile.BadZipFile) as exc:
+        return jsonify(error=str(exc)), 400
+
+
+@app.get("/api/models")
+@require_user
+def models():
+    return jsonify(models=_model_catalog(), ai_installed=bool(__import__("shutil").which("audio-separator")), ai_setup=ai_runtime.snapshot())
 
 
 @app.post("/api/separate")
+@require_user
 def separate_audio():
+    user = current_user()
     data = request.get_json(silent=True) or {}
-    input_name = safe_audio_name(data.get("file", ""))
-    model_names = data.get("models") or ([data.get("model")] if data.get("model") else [])
-    if not input_name:
-        return jsonify(error="Nama file audio tidak valid."), 400
-    allowed_models = {model["file"] for model in FALLBACK_MODELS}
-    if not isinstance(model_names, list) or not model_names or any(name not in allowed_models for name in model_names):
-        return jsonify(error="Pilih minimal satu dari tiga model yang tersedia."), 400
-    if not all((MODEL_DIR / name).is_file() and (MODEL_DIR / name).stat().st_size > 0 for name in model_names):
-        return jsonify(error="Model masih diunduh saat server mulai. Tunggu sampai semua model siap."), 409
-    with JOB_LOCK:
-        if JOB["running"]:
-            return jsonify(error="AI sedang memproses file lain."), 409
-        JOB.update(running=True, status="Memulai AI CPU...", input=input_name, error=None)
-    threading.Thread(target=run_separation, args=(input_name, model_names), daemon=True).start()
-    return jsonify(status="started"), 202
+    runtime = ai_runtime.snapshot()
+    if runtime["installing"]:
+        return jsonify(error=runtime.get("status") or "AI runtime setup is still in progress."), 409
+    if not runtime["installed"]:
+        detail = runtime.get("error") or runtime.get("status") or "AI runtime is unavailable."
+        return jsonify(error=detail), 409
+    requested_device = ai_runtime.selected_device()
+    if runtime.get("device") and runtime["device"] != requested_device:
+        return jsonify(error="The compute device setting has changed. Restart the server to apply it before starting new jobs."), 409
+    try:
+        jobs = _verify_batch_and_enqueue(user, data.get("files"))
+        return jsonify(jobs=[{key: value for key, value in job.items() if key != "folder_name"} for job in jobs]), 202
+    except (ValueError, OSError) as exc:
+        return jsonify(error=str(exc)), 400
 
 
-@app.get("/api/status")
-def status():
-    with JOB_LOCK:
-        return jsonify(dict(JOB, cpu_only=True))
+@app.post("/api/account/username")
+@require_user
+def change_username():
+    user = current_user()
+    data = request.get_json(silent=True) or {}
+    username = str(data.get("username", "")).strip()
+    if not check_password_hash(user["password_hash"], str(data.get("password", ""))):
+        return jsonify(error="Password is incorrect."), 403
+    if not _valid_username(username):
+        return jsonify(error="Username may contain letters, numbers, spaces, and underscores only."), 400
+    with USERS_LOCK:
+        users = load_users()
+        if any(other["email"].casefold() != user["email"].casefold() and other["username"].casefold() == username.casefold() for other in users):
+            return jsonify(error="That username is already in use."), 409
+        for other in users:
+            if other["email"].casefold() == user["email"].casefold():
+                other["username"] = username
+        save_users(users)
+    return jsonify(user=_public_user(get_user_by_email(user["email"])))
+
+
+@app.post("/api/account/password")
+@require_user
+def change_password():
+    user = current_user()
+    data = request.get_json(silent=True) or {}
+    if not check_password_hash(user["password_hash"], str(data.get("current_password", ""))):
+        return jsonify(error="Current password is incorrect."), 403
+    password = str(data.get("new_password", ""))
+    if len(password) < 8:
+        return jsonify(error="New password must be at least 8 characters long."), 400
+    with USERS_LOCK:
+        users = load_users()
+        for other in users:
+            if other["email"].casefold() == user["email"].casefold():
+                other["password_hash"] = generate_password_hash(password)
+        save_users(users)
+    return jsonify(ok=True)
+
+
+@app.post("/api/account/profile")
+@require_user
+def change_profile():
+    user = current_user()
+    image = request.files.get("profile")
+    if not image or image.mimetype != "image/png":
+        return jsonify(error="Choose a PNG profile image."), 400
+    image.stream.seek(0, os.SEEK_END)
+    size = image.stream.tell()
+    image.stream.seek(0)
+    if size > 5 * 1024 * 1024:
+        return jsonify(error="Profile image must be 5 MB or smaller."), 413
+    header = image.stream.read(8)
+    image.stream.seek(0)
+    if header != b"\x89PNG\r\n\x1a\n":
+        return jsonify(error="The selected file is not a valid PNG image."), 400
+    image.save(file_manager.profile_path(user))
+    return jsonify(ok=True)
+
+
+@app.get("/api/account/profile")
+@require_user
+def get_profile():
+    user = current_user()
+    path = file_manager.profile_path(user)
+    if not path.is_file():
+        response = send_file(PUBLIC_DIR / "default-avatar.svg", mimetype="image/svg+xml")
+    else:
+        response = send_file(path, mimetype="image/png", conditional=False)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.post("/api/feedback")
+@require_user
+def feedback():
+    user = current_user()
+    data = request.get_json(silent=True) or {}
+    message = str(data.get("message", "")).strip()
+    if not message or len(message) > 5000:
+        return jsonify(error="Feedback must be between 1 and 5,000 characters."), 400
+    entries = _read_json(FEEDBACK_PATH, [])
+    entries.append({"email": user["email"], "username": user["username"],
+                    "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "message": message})
+    _write_json(FEEDBACK_PATH, entries)
+    return jsonify(ok=True), 201
+
+
+@app.get("/api/settings")
+@require_user
+def get_settings():
+    user = current_user()
+    result = {"user": _public_user(user), "can_manage": is_verified_admin(user)}
+    if result["can_manage"]:
+        result["config"] = settings.get_config()
+        result["users"] = [{**_public_user(u), "storage": _storage_info(u)} for u in load_users()]
+        result["feedback"] = _read_json(FEEDBACK_PATH, [])
+    return jsonify(result)
+
+
+@app.post("/api/admin/config")
+@require_admin
+def update_settings():
+    data = request.get_json(silent=True) or {}
+    try:
+        before = settings.get_config()
+        config = settings.update_config(data)
+        return jsonify(config=config, restart_required=before["compute_device"] != config["compute_device"])
+    except (ValueError, TypeError) as exc:
+        return jsonify(error=str(exc)), 400
+
+
+@app.post("/api/admin/users")
+@require_admin
+def add_user():
+    data = request.get_json(silent=True) or {}
+    try:
+        user = _new_user(data.get("email", ""), data.get("username", ""), data.get("password", ""),
+                         data.get("status", "user"), data.get("storage_capacity_gb"))
+        return jsonify(user=_public_user(user)), 201
+    except (ValueError, TypeError) as exc:
+        return jsonify(error=str(exc)), 400
+
+
+@app.patch("/api/admin/users/<path:email>")
+@require_admin
+def update_user(email):
+    data = request.get_json(silent=True) or {}
+    users = load_users()
+    user = next((u for u in users if u["email"].casefold() == email.casefold()), None)
+    if not user:
+        return jsonify(error="User not found."), 404
+    if "status" in data:
+        if data["status"] not in {"admin", "user"}:
+            return jsonify(error="Status must be admin or user."), 400
+        if user["status"] == "admin" and data["status"] == "user" and sum(u["status"] == "admin" for u in users) <= 1:
+            return jsonify(error="At least one administrator account must remain."), 409
+        user["status"] = data["status"]
+    if "storage_capacity_gb" in data:
+        try:
+            capacity = float(data["storage_capacity_gb"])
+            if not math.isfinite(capacity) or capacity < 0:
+                raise ValueError
+            user["storage_capacity_gb"] = capacity
+        except (ValueError, TypeError):
+            return jsonify(error="Storage capacity must be zero or greater."), 400
+    if data.get("password"):
+        if len(str(data["password"])) < 8:
+            return jsonify(error="Password must be at least 8 characters long."), 400
+        user["password_hash"] = generate_password_hash(str(data["password"]))
+    save_users(users)
+    if "status" in data:
+        with TEMP_LOCK:
+            records = _read_json(TEMP_UUID_PATH, {})
+            for token in [key for key, value in records.items() if value.get("email", "").casefold() == user["email"].casefold()]:
+                records.pop(token, None)
+            _write_json(TEMP_UUID_PATH, records)
+    return jsonify(user=_public_user(user))
+
+
+@app.delete("/api/admin/users/<path:email>")
+@require_admin
+def delete_user(email):
+    users = load_users()
+    target = next((u for u in users if u["email"].casefold() == email.casefold()), None)
+    if not target:
+        return jsonify(error="User not found."), 404
+    if target["status"] == "admin" and sum(u["status"] == "admin" for u in users) <= 1:
+        return jsonify(error="Create another administrator before deleting or demoting this account."), 409
+    if file_worker.has_active_jobs(target["email"]):
+        return jsonify(error="This account has queued or running separation jobs. Try deleting it after they finish."), 409
+    users = [u for u in users if u["email"].casefold() != email.casefold()]
+    save_users(users)
+    shutil.rmtree(file_manager.WORKSPACE_DIR / target["folder_name"], ignore_errors=True)
+    shutil.rmtree(file_manager.PROFILE_DIR / target["folder_name"], ignore_errors=True)
+    with TEMP_LOCK:
+        records = _read_json(TEMP_UUID_PATH, {})
+        for token in [key for key, value in records.items() if value.get("email", "").casefold() == target["email"].casefold()]:
+            records.pop(token, None)
+        _write_json(TEMP_UUID_PATH, records)
+    with ACTIVE_LOCK:
+        sessions = [sid for sid, item in ACTIVE_SOCKETS.items() if item["email"] == target["email"].casefold()]
+    for sid in sessions:
+        try:
+            socketio.server.disconnect(sid, namespace="/")
+        except Exception:
+            logger.info("Could not close deleted user's socket %s", sid)
+    return jsonify(ok=True)
+
+
+@app.get("/api/admin/system")
+@require_admin
+def system_status():
+    return jsonify(system_monitoring.snapshot())
+
+
+@socketio.on("connect")
+def socket_connect(auth=None):
+    user = current_user()
+    if not user:
+        return False
+    token, _ = active_temporary_uuid(user)
+    join_room(f"user:{user['email'].casefold()}")
+    with ACTIVE_LOCK:
+        was_active = user["email"].casefold() in ACTIVE_STARTED
+        ACTIVE_SOCKETS[request.sid] = {"email": user["email"].casefold(), "token": token}
+        ACTIVE_STARTED.setdefault(user["email"].casefold(), datetime.now().timestamp())
+        count = len({item["email"] for item in ACTIVE_SOCKETS.values()})
+    if not was_active:
+        socketio.emit("presence:update", {"active_users": count})
+
+
+@socketio.on("disconnect")
+def socket_disconnect(reason=None):
+    with MONITOR_LOCK:
+        MONITOR_SUBSCRIBERS.discard(request.sid)
+    with ACTIVE_LOCK:
+        socket_info = ACTIVE_SOCKETS.pop(request.sid, None)
+        email = socket_info["email"] if socket_info else None
+        token = socket_info["token"] if socket_info else None
+        still_active = any(item["email"] == email for item in ACTIVE_SOCKETS.values()) if email else False
+        token_still_active = any(item["token"] == token for item in ACTIVE_SOCKETS.values()) if token else False
+        if email and not still_active:
+            ACTIVE_STARTED.pop(email, None)
+            count = len({item["email"] for item in ACTIVE_SOCKETS.values()})
+        else:
+            count = None
+    if token and not token_still_active:
+        with TEMP_LOCK:
+            records = _read_json(TEMP_UUID_PATH, {})
+            records.pop(token, None)
+            _write_json(TEMP_UUID_PATH, records)
+    if email and count is not None:
+        socketio.emit("presence:update", {"active_users": count})
+
+
+@socketio.on("monitor:subscribe")
+def monitor_subscribe():
+    user = current_user()
+    if not user or not is_verified_admin(user):
+        emit("monitor:error", {"error": "Administrator verification failed."})
+        return
+    with MONITOR_LOCK:
+        MONITOR_SUBSCRIBERS.add(request.sid)
+    emit("monitor:update", system_monitoring.snapshot())
+
+
+@socketio.on("monitor:unsubscribe")
+def monitor_unsubscribe():
+    with MONITOR_LOCK:
+        MONITOR_SUBSCRIBERS.discard(request.sid)
+
+
+def _monitor_loop():
+    next_active_push = datetime.now().timestamp() + 60
+    while True:
+        with MONITOR_LOCK:
+            subscribers = tuple(MONITOR_SUBSCRIBERS)
+        if subscribers:
+            sample = system_monitoring.snapshot()
+            for sid in subscribers:
+                socketio.emit("monitor:update", sample, to=sid)
+        now = datetime.now().timestamp()
+        if now >= next_active_push:
+            with ACTIVE_LOCK:
+                emails = list(ACTIVE_STARTED)
+            for email in emails:
+                socketio.emit("active-time:update", {"active_time": _format_active_time(email)},
+                              to=f"user:{email}")
+            next_active_push = now + 60
+        socketio.sleep(1)
+
+
+@app.errorhandler(404)
+def not_found(_error):
+    if request.path.startswith("/api/"):
+        return jsonify(error="The requested resource was not found."), 404
+    page = PUBLIC_DIR / "404.html"
+    return (send_file(page), 404) if page.exists() else ("Not found", 404)
 
 
 @app.errorhandler(413)
 def upload_too_large(_error):
-    return jsonify(error="File melewati batas ukuran upload."), 413
+    if request.path.startswith("/api/"):
+        return jsonify(error="The request exceeds the upload size limit."), 413
+    page = PUBLIC_DIR / "413.html"
+    return (send_file(page), 413) if page.exists() else ("Request too large", 413)
+
+
+@app.errorhandler(403)
+def access_denied(_error):
+    if request.path.startswith("/api/"):
+        return jsonify(error="You do not have permission to access this resource."), 403
+    page = PUBLIC_DIR / "403.html"
+    return (send_file(page), 403) if page.exists() else ("Access denied", 403)
+
+
+@app.errorhandler(500)
+def internal_error(error):
+    logger.exception("Unhandled web error: %s", error)
+    if request.path.startswith("/api/"):
+        return jsonify(error="An internal server error occurred."), 500
+    page = PUBLIC_DIR / "500.html"
+    return (send_file(page), 500) if page.exists() else ("Internal server error", 500)
+
+
+def start_services():
+    file_worker.start()
+    ai_runtime.start_setup()
+    socketio.start_background_task(_monitor_loop)
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("SERVER_PORT", os.environ.get("PORT", "5000")))
-    threading.Thread(target=prepare_models_on_startup, daemon=True, name="model-bootstrap").start()
-    print(f"Web server siap pada port {port}; memeriksa runtime dan tiga model CPU di latar belakang.", flush=True)
-    app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False, threaded=True)
+    start_services()
+    print(f"D2NC Studios is listening on port {port}.", flush=True)
+    socketio.run(app, host="0.0.0.0", port=port, debug=False, use_reloader=False, allow_unsafe_werkzeug=True)

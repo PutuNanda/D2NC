@@ -1,0 +1,248 @@
+"""Safe per-user file operations and metadata tracking."""
+
+import json
+import shutil
+import threading
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+WORKSPACE_DIR = BASE_DIR / "workspace"
+PROFILE_DIR = BASE_DIR / "credentials" / "file_and_profile"
+AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"}
+METADATA_LOCK = threading.RLock()
+
+
+def user_root(user):
+    root = WORKSPACE_DIR / user["folder_name"]
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("uploads", "workstation"):
+        (root / name).mkdir(exist_ok=True)
+    return root.resolve()
+
+
+def metadata_path(user):
+    folder = PROFILE_DIR / user["folder_name"]
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / "file_manager_metadata.json"
+
+
+def profile_path(user):
+    folder = PROFILE_DIR / user["folder_name"]
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / "profile.png"
+
+
+def _read_metadata(user):
+    path = metadata_path(user)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _metadata_relocate(user, old_rel, new_rel, copy=False):
+    with METADATA_LOCK:
+        metadata = _read_metadata(user)
+        updates = {}
+        for key, value in list(metadata.items()):
+            if key == old_rel or key.startswith(old_rel.rstrip("/") + "/"):
+                suffix = key[len(old_rel):].lstrip("/")
+                target = new_rel if not suffix else f"{new_rel.rstrip('/')}/{suffix}"
+                updated = dict(value)
+                path = user_root(user) / target
+                if path.is_file():
+                    updated.update(name=path.name, size=path.stat().st_size, extension=path.suffix.lower())
+                updates[target] = updated
+                if not copy:
+                    metadata.pop(key, None)
+        metadata.update(updates)
+        metadata_path(user).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+
+def _metadata_delete(user, relative):
+    with METADATA_LOCK:
+        metadata = _read_metadata(user)
+        for key in list(metadata):
+            if key == relative or key.startswith(relative.rstrip("/") + "/"):
+                metadata.pop(key, None)
+        metadata_path(user).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+
+def record_upload(user, path):
+    with METADATA_LOCK:
+        root = user_root(user)
+        relative = path.resolve().relative_to(root).as_posix()
+        metadata = _read_metadata(user)
+        metadata[relative] = {
+            "name": path.name,
+            "size": path.stat().st_size,
+            "extension": path.suffix.lower(),
+            "uploaded_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        metadata_path(user).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+
+def safe_path(user, relative=""):
+    root = user_root(user)
+    raw = str(relative or "").replace("\\", "/")
+    candidate = (root / raw).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("That path is outside your workspace.") from exc
+    if candidate.name == "profile.png":
+        raise ValueError("Profile images are stored separately.")
+    return candidate
+
+
+def list_directory(user, relative=""):
+    folder = safe_path(user, relative)
+    if not folder.exists() or not folder.is_dir():
+        raise FileNotFoundError("Folder not found.")
+    root = user_root(user)
+    metadata = _read_metadata(user)
+    items = []
+    for item in sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold())):
+        if item.name == "profile.png":
+            continue
+        rel = item.relative_to(root).as_posix()
+        stat = item.stat()
+        items.append({
+            "name": item.name,
+            "path": rel,
+            "type": "folder" if item.is_dir() else "file",
+            "size": 0 if item.is_dir() else stat.st_size,
+            "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
+            "uploaded_at": metadata.get(rel, {}).get("uploaded_at"),
+            "extension": item.suffix.lower() if item.is_file() else "",
+            "audio": item.suffix.lower() in {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"},
+        })
+    parent = Path(relative).parent.as_posix() if relative else ""
+    if parent == ".":
+        parent = ""
+    return {"path": str(relative or ""), "parent": parent, "items": items}
+
+
+def usage_bytes(user):
+    total = 0
+    for path in user_root(user).rglob("*"):
+        if path.is_file() and path.name != "profile.png":
+            try:
+                total += path.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def perform(user, action, data):
+    root = user_root(user)
+    source = safe_path(user, data.get("path", ""))
+    if action == "mkdir":
+        name = str(data.get("name", "")).strip()
+        if not name or name in {".", ".."} or "/" in name or "\\" in name:
+            raise ValueError("Enter a valid folder name.")
+        target = safe_path(user, str(Path(data.get("path", "")) / name))
+        target.mkdir()
+        return {"path": target.relative_to(root).as_posix()}
+    if action == "rename":
+        name = str(data.get("name", "")).strip()
+        if not name or name in {".", ".."} or "/" in name or "\\" in name:
+            raise ValueError("Enter a valid name.")
+        target = source.with_name(name)
+        safe_path(user, target.relative_to(root).as_posix())
+        if target.exists():
+            raise FileExistsError("An item with that name already exists.")
+        old_rel = source.relative_to(root).as_posix()
+        source.rename(target)
+        _metadata_relocate(user, old_rel, target.relative_to(root).as_posix())
+        return {"path": target.relative_to(root).as_posix()}
+    if action == "delete":
+        if source == root:
+            raise ValueError("The workspace root cannot be deleted.")
+        relative = source.relative_to(root).as_posix()
+        if source.is_dir():
+            shutil.rmtree(source)
+        else:
+            source.unlink()
+        _metadata_delete(user, relative)
+        return {"deleted": True}
+    if action == "move":
+        destination = safe_path(user, data.get("destination", ""))
+        if not destination.is_dir():
+            raise ValueError("Choose an existing destination folder.")
+        target = destination / source.name
+        safe_path(user, target.relative_to(root).as_posix())
+        if target.exists():
+            raise FileExistsError("An item with that name already exists in the destination.")
+        old_rel = source.relative_to(root).as_posix()
+        shutil.move(str(source), str(target))
+        _metadata_relocate(user, old_rel, target.relative_to(root).as_posix())
+        return {"path": target.relative_to(root).as_posix()}
+    if action == "zip":
+        paths = data.get("paths") or [data.get("path", "")]
+        selected = [safe_path(user, p) for p in paths]
+        if not selected or any(not p.exists() for p in selected):
+            raise FileNotFoundError("A selected item no longer exists.")
+        destination = safe_path(user, data.get("destination", ""))
+        name = str(data.get("name", "archive.zip")).strip() or "archive.zip"
+        if not name.lower().endswith(".zip"):
+            name += ".zip"
+        archive = safe_path(user, str(Path(data.get("destination", "")) / name))
+        if archive.exists():
+            raise FileExistsError("An archive with that name already exists.")
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+            for item in selected:
+                if item.is_file():
+                    zf.write(item, item.relative_to(root).as_posix())
+                else:
+                    for child in item.rglob("*"):
+                        if child.is_file() and child.resolve() != archive.resolve():
+                            zf.write(child, child.relative_to(root).as_posix())
+        return {"path": archive.relative_to(root).as_posix()}
+    if action == "unzip":
+        if not source.is_file() or source.suffix.lower() != ".zip":
+            raise ValueError("Choose a ZIP archive to extract.")
+        destination = safe_path(user, data.get("destination", str(Path(data.get("path", "")).parent)))
+        with zipfile.ZipFile(source) as zf:
+            for member in zf.infolist():
+                target = (destination / member.filename).resolve()
+                try:
+                    target.relative_to(root)
+                except ValueError as exc:
+                    raise ValueError("The archive contains an unsafe path.") from exc
+            zf.extractall(destination)
+        for extracted in destination.rglob("*"):
+            if extracted.is_file():
+                record_upload(user, extracted)
+        return {"path": destination.relative_to(root).as_posix()}
+    if action == "copy":
+        session_data = data.get("clipboard") or []
+        paths = data.get("paths") or [data.get("path", "")]
+        for relative in paths:
+            path = safe_path(user, relative)
+            if not path.exists() or path == root:
+                raise FileNotFoundError("A selected item no longer exists.")
+            session_data.append(path.relative_to(root).as_posix())
+        return {"clipboard": list(dict.fromkeys(session_data))}
+    if action == "paste":
+        destination = safe_path(user, data.get("destination", ""))
+        results = []
+        for relative in data.get("clipboard", []):
+            source_path = safe_path(user, relative)
+            target = destination / source_path.name
+            safe_path(user, target.relative_to(root).as_posix())
+            if source_path.is_dir() and (target == source_path or source_path in target.parents):
+                raise ValueError("A folder cannot be copied into itself.")
+            if target.exists():
+                raise FileExistsError(f"{target.name} already exists in the destination.")
+            if source_path.is_dir():
+                shutil.copytree(source_path, target)
+            else:
+                shutil.copy2(source_path, target)
+            _metadata_relocate(user, source_path.relative_to(root).as_posix(), target.relative_to(root).as_posix(), copy=True)
+            results.append(target.relative_to(root).as_posix())
+        return {"paths": results}
+    raise ValueError("Unknown file manager action.")

@@ -1,54 +1,52 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Audio Separator</title>
-  <link rel="stylesheet" href="/public/style.css">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>D2NC Studios</title><link rel="stylesheet" href="/public/style.css"><link rel="stylesheet" href="/public/dashboard.css">
 </head>
 <body>
-  <main class="panel">
-    <header>
-      <p class="eyebrow">PTERODACTYL · CPU</p>
-      <h1>Audio Separator</h1>
-      <p class="intro">Upload audio, jalankan pemisahan, lalu unduh hasilnya.</p>
-    </header>
-
-    <section class="card">
-      <h2>1. Upload audio</h2>
-      <form id="upload-form">
-        <label class="dropzone" for="audio-files">
-          <span class="upload-icon">↑</span>
-          <span>Pilih satu atau beberapa file audio</span>
-          <small>WAV, MP3, M4A, FLAC, OGG, AAC</small>
-        </label>
-        <input id="audio-files" name="files" type="file" accept="audio/*,.flac,.ogg,.aiff,.alac" multiple required>
-        <button type="submit">Upload file</button>
-        <div id="upload-progress-wrap" class="upload-progress-wrap" hidden aria-live="polite">
-          <div class="upload-progress-heading"><span id="upload-progress-label">Menunggu upload...</span><strong id="upload-progress-percent">0%</strong></div>
-          <div class="upload-progress-track"><div id="upload-progress-bar"></div></div>
-        </div>
-      </form>
-      <p id="selected-files" class="selected-files">Belum ada file yang dipilih.</p>
-      <p id="message" role="status"></p>
-    </section>
-
-    <section class="card">
-      <h2>2. Proses dengan AI</h2>
-      <label for="input-file">File di uploads</label>
-      <select id="input-file"><option value="">Belum ada file</option></select>
-      <label>Pilih model (boleh lebih dari satu)</label>
-      <div id="model-list" class="model-list" aria-live="polite"></div>
-      <button id="separate" type="button">Mulai proses CPU</button>
-      <p id="job-status">Siap.</p>
-      <p id="install-status">Memeriksa runtime dan model saat server mulai...</p>
-    </section>
-
-    <section class="card">
-      <div class="section-title"><h2>3. Hasil di downloads</h2><button id="refresh" class="secondary" type="button">Muat ulang</button></div>
-      <ul id="downloads"><li class="empty">Belum ada hasil.</li></ul>
-    </section>
-  </main>
-  <script src="/public/script.js" defer></script>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar">
+      <div class="brand"><span class="brand-mark">D</span><span>D2NC Studios</span></div>
+      <nav><a class="nav-link active" href="/">Overview</a><a class="nav-link" href="/file-manager">File manager</a><a class="nav-link" href="/settings">Settings</a><a id="monitor-link" class="nav-link hidden" href="/system-monitor">System monitoring</a></nav>
+      <div class="sidebar-bottom"><button id="logout" class="text-button">Sign out</button></div>
+    </aside>
+    <main class="main-area">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-button" aria-label="Toggle navigation">☰</button>
+        <div class="topbar-spacer"></div>
+        <span class="presence"><i></i><span id="active-users">0 active users</span></span>
+        <button id="account-link" class="account-chip"><img id="avatar" src="/api/account/profile" alt=""><span id="username">Account</span></button>
+      </header>
+      <div class="content">
+        <section class="welcome-row"><div><p class="eyebrow">AUDIO WORKSPACE</p><h1>Audio separation</h1><p class="muted">Upload audio, assign a model to each file, and keep working while jobs run on the server.</p></div><a class="button button-subtle" href="/file-manager">Open file manager</a></section>
+        <section class="stats-grid">
+          <article class="stat-card"><span>Storage used</span><strong id="storage-label">Loading…</strong><div class="meter"><span id="storage-meter"></span></div><small id="storage-detail">Checking workspace</small></article>
+          <article class="stat-card"><span>Active users</span><strong id="active-card">0</strong><small>Connected to the workspace</small></article>
+          <article class="stat-card"><span>Your active time</span><strong id="active-time">0m</strong><small>For this active visit</small></article>
+        </section>
+        <section class="card">
+          <div class="section-heading"><div><p class="eyebrow">UPLOADS</p><h2>Add audio files</h2></div><span class="muted">Audio formats only</span></div>
+          <label class="dropzone" for="audio-files"><span class="upload-mark">↑</span><strong>Choose one or more audio files</strong><small>WAV, MP3, M4A, FLAC, OGG, AAC, WMA, AIFF</small></label>
+          <input id="audio-files" type="file" accept="audio/*,.flac,.ogg,.aiff,.alac" multiple hidden>
+          <div id="upload-progress-wrap" class="upload-progress-wrap" hidden><div class="progress-heading"><span id="upload-progress-label">Preparing upload</span><strong id="upload-progress-percent">0%</strong></div><div class="meter"><span id="upload-progress-bar"></span></div></div>
+          <p id="upload-message" class="inline-message" aria-live="polite"></p>
+        </section>
+        <section class="card">
+          <div class="section-heading"><div><p class="eyebrow">SEPARATION</p><h2>Choose files and models</h2></div><button id="refresh-files" class="button button-subtle">Refresh files</button></div>
+          <div class="global-model-row"><label for="global-model">Default model for selected files</label><select id="global-model"></select><button id="apply-global-model" class="button button-subtle" type="button">Apply to every file</button><button id="choose-files" class="button button-subtle" type="button">Browse workspace</button></div>
+          <div id="file-choices" class="file-choices"><p class="muted">Loading files…</p></div>
+          <div class="action-row"><button id="start-jobs" class="button">Start separation</button><span id="ai-status" class="muted"></span></div>
+          <p id="job-message" class="inline-message" aria-live="polite"></p>
+        </section>
+        <section class="card">
+          <div class="section-heading"><div><p class="eyebrow">BACKGROUND JOBS</p><h2>Separation queue</h2></div></div>
+          <div id="jobs-list" class="jobs-list"><p class="muted">No jobs yet.</p></div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <dialog id="audio-picker" class="picker-dialog"><div class="picker-content"><div class="section-heading"><div><p class="eyebrow">WORKSPACE FILES</p><h2>Choose audio files</h2></div><button id="close-picker" class="button button-subtle" type="button">Close</button></div><div id="picker-crumbs" class="breadcrumbs"></div><div id="picker-list" class="picker-list"></div><div class="action-row"><button id="add-picked-files" class="button" type="button">Add selected files</button><span id="picker-count" class="muted">No files selected</span></div></div></dialog>
+  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script><script src="/public/script.js" defer></script>
 </body>
 </html>

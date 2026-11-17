@@ -1,0 +1,8 @@
+credentials/
+workspace/
+models/
+.local/
+.pip-tmp/
+__pycache__/
+*.py[cod]
+.ai-runtime-device

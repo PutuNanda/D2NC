@@ -1,0 +1,229 @@
+hai codex, bisakah kamu membantuku mengedit ini?
+
+jadii kamu rombak sedikit struktur di dalam folder public, dan app.py.
+
+jadiii selain membuat yang ini, app.py juga akan membuat yang namanya "workspace"
+jadi di dalam folder workspace itu ada banyak folder user. contohnya "Nanda"
+tapi nama foldernya bukan langsung "Nanda" tapii nama foldernya berupa ID unik yang berasal dari nama usernya agar enggak ada case sensitifity untuk mencegah user ngasih nama aneh dan membuat folder jadi rusak alias gabisa di buat.
+
+lalu di setiap folder user ada folder "uploads" dan "workstation".
+
+    1. folder workstation nantinya berisi seluruh hasil audio hasil sparator AI nya.
+    2. folder uploads berisi semua file audio uploads dari user itu sendiri.
+
+lalu di root folder ada folder "credentials" yang isinya adalah file main_users.json. disini semua identitas users berada.
+
+Lalu setiap users disimpan di json dalam bloknya seperti
+{
+Email: "example@gmail.com"
+Username: "example example"
+Status: "admin"
+Password: "aku suka makan"
+Folder name: "h73dfyc9"
+Created at: "Saturday, 16 November 2026. 21:05"
+}
+
+Nahh itu cuman contoh aja, nanti aslinya kita buat Status dan Password itu di hash aja supaya lebih aman. Contohnya kayak gini ini hash acak yaa sebagai contoh.
+
+{
+Email: "darma@gmail.com"
+Username: "Darma Ganteng"
+Status: "jsvs72vsj"
+Password: "jjs683gvh8"
+Folder name: "h73dfyc9"
+Created at: "Saturday, 16 November 2026. 21:05"
+}
+
+Nahh jadi di username itu boleh ada spasi, boleh ada huruf besar kecil dan angka dan underscore, tapi gaboleh yang lain.
+
+Lalu file json tadi isinya juga di enkripsi jadi enggak terbuka tapi di enkripsi supaya lebih aman walaupun udah du hash sebelumnya.
+
+Lalu setelah itu di folder credentials ada file bernama .env jadi file ini menyimpan kunci rahasia untuk membuka enkripsi yang tadi kita buat untuk file jsonnya.
+
+Setelah itu di status hanya ada "admin" atau "user", admin adalah tingkat tertinggi yang ada disini, sedangkan user adalah tingkat biasa.
+
+Lalu di setiap account ada batas storage yang di tetapkan python
+Misalnya 10GB maka di GUI users akan muncul 0/10GB artinya terpakai 0 dari total tersedia 10GB.
+
+Jika memenuhi itu maka mereka gak bisa mengupload dan men sparate lagi sampai membersihkan nya sampai di bawah 10GB.
+
+Untuk model model AI ini kita perhitungkan secara manual aja.
+
+Jadii nanti ukuran output sparator bakalan di hitung dari file input.
+Misal filenya ada 10MB kita ciba hitung kayak gini.
+
+Di model Demucs v4: htdemucs_6s
+Maka file nya di kali 6 karena outputnya ada 6, jadi jadinya adalah 60MB walaupun secara teknis hasilnya akan mengecil sedikit tapi itu untuk"safe margin" aja.
+
+Lalu di model
+MDX23C Model: MDX23C- InstVoc HQ
+Dan model
+Roformer Model: MelBand Roformer Kim | Inst V2 by Unwa
+
+Itu file input di kalikan 2 karena outputnya cuman 2 audio. Jadi jika inout adalah 10MB maka outputnya adalah 20MB.
+
+Lalu kita tambahin safety margin di bagian pembatasan ruangnya. Kita kan di awal set 10GB untuk setiap user kan?
+
+Nah di pengaturan kota bisa tambah variabel yang namanya mungkin "Safety Margin" atau sejenisnya dan mungkin bisa kita atur ke 1GB. Jadi walaupun udah menyentuh 10GB, jika enggak sampai 11GB maka masih bisa di toleransi. Tapi jika udah melebihi 11GB maka enggak bisa di toleransi alias di tolak saat upload dimulai atau ditolak saat sparasi audio akan di mulai.
+Tapi jika misal pas sparasi akhir mencapai peekiraan 10.50GB pas maka dia gak akan di tolak setelah selesai. Tapi mereka ga bisa upload lagi meskipun ukurannya adalah 0.1MB karena 1GB akhir itu adalah safety margin untuk mencegah terjadinya file corrupt karena batasan yang terlalu ketat. Dan juga mereka ga akan bisa sparate audio lagi kalau maisih belum di bawah 10GB.
+
+Lalu ohh iyaa di json users tadi kamu tambahin "Storage" nya dalam GB. Aku lupa nambahin jadi kita tambahin kayak gini
+
+{
+Email: "darma@gmail.com"
+Username: "Darma Ganteng"
+Status: "jsvs72vsj"
+Password: "jjs683gvh8"
+Folder name: "h73dfyc9"
+Storage Capacity: "10"
+Created at: "Saturday, 16 November 2026. 21:05"
+}
+
+Jadi dia dalam GB dan setiap users memiliki kapasitas masing masing.
+
+Lalu di khusus users admin, mereka bisa mengontrol berapa kapasitas storage dirinya sendiri, dan users lain tanpa batas. 
+
+Ohh iyaa jika di set ke 0 maka itu artinya unlimited yaa storage nya itu berlaku ke semua user yang di set ke 0.
+
+Lalu di file .env juga ada pengaturan
+New user storage Capacity = "10" 
+Itu hanya berlaku untuk user baru yang baru dibuat otomatis di ubah ke batas itu.
+
+Lalu untuk waktu dia menggunakan waktu server langsung yakk bukan perangkat pengguna.
+
+Lalu bagian lain storage di hitung berdasarkan isi folder user yang kita berikan nama pakai ID tadi. Jadi yang dihitung adalah isi fok
+Lder usernya. Di dalam folder user itu ada file "profile.png" dan itu tidak termasuk dalam perhitungan dan setiap user bisa menambahkan dan mengganti profile mereka sendiri.
+
+Lalu upload files hanya di izinkan untuk berbagi jenis file audio yang dapat dikonversi AI selain itu enggak di izinkan untuk di uploads.
+
+Dan saat sebelum proses upload dilakukan, pas file udah di pilih maka javascript akan melakukan verifikasi dengan server, javascript akan mengirimkan berapa ukuran spesifik file tersebut dan server mengecek ketersediaan ruang, kalau masih cukup (di bawah 10GB sebagai contoh) maka perbolehkan uploads, kalau udah penuh maka jangan perbolehkan dan tampilkan masalahnya dalam hal ini tidak ada cukup ruang.
+
+Begitu juga dengan saat proses sparasi. Jadi pas tombol mulai sparasi ditekan maka python akan melakukan perhitungan jika outputput modelnya hanya 2 file audio maka file sumber di kalikan 2, kalau hasilnya cukup walaupun lebih dari 10GB yang penting kurang dari 11GB maka tetap jalankan proses sparasi sampai selesai tanpa masalah.
+
+Jadi juga user admin dapat mengubah bagian
+Safety margin di .env lalu dapat mengubah new user limit di .env juga, lalu dapat mengubah password user tertentu, lalu dapat menghapus dan menambahkan user. Karena password di hash, maka admin gak perlu tau password sebelumnya apa dan hanya tinggal mengganti nya aja.
+
+Lalu di .env ada juga variabel
+Max AI Running = 4
+Maksudnya gimana?
+Jadi maksudnya itu adalah batas proses max AI Running dan gaboleh 0.
+Jadi nilainya bisa 1 sampai berapapun jika emang server nya sanggup.
+Jadi nanti ini adalah multi model.
+Jadi misal user memilih 4 file sekaligus untuk di sparate, maka system akan menghitung storage dan lain lain terlebih dahulu, dan jika udah pas dan sesuai maka system akan menjalankan 4 model AI pararel untuk memproses ke 4 file itu sekaligus.
+Lalu juga jika user memilih langsung banyak file kayak 10, maka dia di proses perlahan, part pertama adalah 4 file, lalu setelah selesai maka 4 lagi, setelah itu sisanya lagi 2 akan di proses lagi bersamaan dengan 2 model pararel.
+
+Lalu di GUI ada pilihan spesifik untuk setiap file digunakan untuk model apa aja. Misal 4 file pertama untuk model 6s, lalu 4 kedua adalah model kedua, dan 2 lagi adalah model ke 3. Dan itu bisa dipilih secara individual per file atau global sesuai keinginan dan kebutuhan.
+
+Lalu webnya menggunakan websoket aja dan biar enggak menggunakan sistem polling yang boros itu. Jadi presentase file di upload di kirim ke frontend secara bertahap jika ada "update" itu juga termasuk dengan status lain, jadi jika enggak ada informasi baru maka server enggak nge push data ke frontend. 
+
+Lalu batas maksimal model pararel ini berlaku secara global, bukan per user. Jadi misal user 1 melakukan sparasi sebanyak 2 file, dan user kedua 4 file dan user ketiga 4 file, maka user 1 akan di proses menggunakan 2 model, lalu user 2 akan di proses oleh 2 model, lalu user 3 akan Mengantri. Jadi sistem nya memakai queque.
+Jadii siapa yang pertama melakukan aksi itulah yang di prioritaskan terlebih dahulu sesuai urutan. Maksudnya aksi mencet tombol start sparator nya.
+
+Lalu di gui atau dashboard user itu juga terdapat "Active User" yang dimana itu memperlihatkan secara real-time berapa user yang aktif saat ini membuka web nya. Dan jika Active User itu nilainya diam maka server enggak perlu ngepush data baru lagi biar gak terjadi polling, jadi push hanya jika terjadi perubahan.
+
+Lalu saat start sparator ditekan maka kalau dia harus mengantri maka disana juga kelihatan "Queue 2" misal gitu di dashboard nya. Jadi dia harus menunggu di antrian 2 Karena di depan masih ada user lain yang belum selesai. Jika udah selesai maka nomer antrian akan maju terus sampai akhirnya mencapai 0 alias udah waktunya punya kita.
+
+Lalu user yang baru menekan tombol enggak akan menyela, dia akan Mengantri di barisan paling belakang yang ada.
+
+Lalu kita buat sistem lain juga, mungkin disini kita harus memisahkan app.py sebagai web server utama dan worker.py sebagai pengontrol AI utama yang menentukan berapa banyak AI dapat berjalan pararel dan apa aja yang di proses sesuai perintah app.py.
+
+Lalu kita buat juga system background process. Jadi saat start sparator di lakukan maka walaupun internet mati, browser di close, dan lain hal, maka semuanya tetap jalan sampai selesai dan tersimpan di server. Jadi begitu user datang lagi maka semuanya udah beres.
+
+Lalu juga kalau user sedang melakukan sparasi dan meninggalkan webnya, maka user lain hanya melihat antrian mereka dan tidak melihat user itu on karena emang user itu udah meninggalkan halaman.
+
+Lalu di public kamu buat "file_manager.html" dan juga "file_manager.css" dan "file_manager.js" fungsinya adalah untuk membiat halaman web di bagian file manager.
+
+Disana terdapat kayak file manager seperti biasa, terdapat folder workstation tadi, dan upload tadi. Tapi file profile yang .png tadi enggak di baca alias di hide.
+
+Lalu filenya dapat di pilih, dan di pindahkan ke root atau ke luar folder uploads atau workstation atau dipindahkan kemana aja di direktori dalam folder users dengan id itu aja. Lalu filenya bisa di klik kanan maka muncul menu, ada rename, ada zip, ada delete, dan ada copy dan paste. Lalu filenya bisa di pilih banyak atau file tertentu aja lalu di Zip, dan bisa juga di ekstrak kalau mau.
+
+Lalu untuk mengakses file manager itu maka leeat menu side bar di kiri menggunakan tombol hamburger di pojok kiri atas.
+
+Lalu di menu pemilihan file audio untuk di bawa ke model AI nya maka akan muncul modal untuk memilih file mana aja dan di folder mana aja.
+Lalu output AI selalu berada di dalam folder "workstation" dan file yang di upload selalu ada di dalam folder "upload" kecuali di pindahkan setelahnya secara manual lewat file manager tadi.
+
+Lalu di file manager juga, kalau filenya di klik maka akan bisa memutra preview audionya sampai habis. Jadi bisa membuka atau memutar filenya langsung disana untuk mendengarkan sebelum melakukan sesuatu.
+
+Lalu juga, khusus untuk bagian pengontrol file manager kita buat file python baru bernama "file_manager.py" fungsinya spesifik untuk mengelola file yang kita bahas sebelumnya. Kayak zipping, copy, paste, move, rename, create new folder, rename folder. Jadi file manager ini juga bisa untuk membuat folder baru, menghapusnya, merename nya.
+
+Lalu filenya akan menampilkan nama, juga ukurannya, dan tanggal bulan tahun kapan di uploads, dan ekstensi audionya misal .mp3, .wav, .flac, dll.
+Lalu informasi tanggal kapan di uploads, setiap nama file, ukuran dll itu di catat juga dalam json yang terletak di filder credentials, lalu masuk lagi ke folder "file_and_profile" lalu baru deh masuk ke folder id user, dan baru disana disimpan sebagai "file_manager_metadata.json".
+
+Ohh iyaa kita revisi dikit untuk foto profilenya. Kita taruh aja di tempat yang sama dengan file_manager_metadata.json itu agar konsisten. Jadi nama folder disini dengan tempat user bekerja tadi sama persis tapi kita taruh di dalam credentials supaya enggak mengganggu perhitungan dan yang lain.
+
+Ohh iyaa, disini minimal ada 1 user sebagai admin jadi admin juga boleh mengubah user lain menjadi admin atau menurunkannya dari admin ke user.
+
+Pas pertama kali masuk ke webnya (yang masih kosong) maka akan muncul kolom untuk memasukkan email, username, dan password baru. Jadi setelah itu akun yang pertama kali dibuat itu akan langsung di jadikan admin dan gabisa di hapus, kecuali dia membuat user admin baru, maka baru bisa menghapusnya lewat user admin baru itu.
+
+Nahh setelah itu, bagi yang memasuki web setelahnya maka akan menampilkan form sederhana seperti username/email
+Lalu pasword.
+Dua kolom itu saja, mereka bebas memilih email atau username dan memasukkan password nya lalu login.
+
+Lalu di bagian menu yang muncul saat hamburger ditekan, maka disana ada juga settings, jadi isinya adalah berbeda sesuai status.
+
+Misal kalau mereka admin, maka isi menu settings saat dibuka adalah pengubahan file untuk .env itu di web langsung.
+Lalu pengubahan username, jadi mereka dapat mengubah username mereka bebas tapi tidak dengan emailnya.
+
+Lalu di user biasa, yang ada hanya mengubah username aja, lalu ada kolom "feedback" atau masukan. Jadi user disana bisa mengetik bug, masalah, fitur baru, atau permintaan tertentu.
+Nanti setelah tombol "kirim" atau send ditekan maka nanti server mengirimkannya bersamaan email, username, beserta tanggal waktu tahun bulan dan hari dan jam nya secara spesifik.
+
+Yang mengatur settings itu adalah "settings.py" dan di folder public yang mengaturnya adalah "settings.html", "settings.css", dan "settings.js" ini yang mengatur menu layout dan menentukan settings mana yang harus diberikan ke user Apakah setingan administrator atau settingan user biasa.
+
+Lalu server settings.py akan membuat UUID acak setiap kali user membuka settings. Lalu UUID ini sifatnya sementara dan dikirimkan oleh settings.py ke frontend. Ini sifatnya terbuka alias public tapi enggak kelihatan di GUI hanya untuk internal verifikasi aja.
+
+Jadi begitu UUID acak untuk 1 user selesai dibuat, maka di storage sementara alias di
+Credentials/temporary_uuid.json
+Dia bakalan disimpan disini.
+Isinya adalah kapan uuid ini dibuat, dan untuk user siapa (ditentukan dalam email bukan username), lalu waktu itu dibuat, dan expired nya kapan, lalu status UUID nya untuk admin atau user.
+Jadi kita set sistemnya setiap suatu user keluar web maka UUID nya langsung di hapus. Lalu setiap dia join kembali maka setiap masuk web  UUID baru akan langsung dibuatkan.
+Lalu saat user membuka settings maka frontend akan mengirim kembali UUID yang ia terima saat masuk web. Lalu server memverifikasi UUID ini untuk menentukan user itu admin beneran atau bukan, lalu selain itu server juga memakai email itu untuk verifikasi apakah dia beneran admin dan memakai logika "and" kalau keduanya benar maka benar dan izinkan masuk settings sebagai admin. Jika enggak, salah satu salah maka masukkan sebagai user biasa.
+
+Lalu di Dashboard atau GUI setiap user memiliki "active time" jadi begitu dia masuk, kan UUID baru dibuat kan? Lalu settings.py mengambil bagian waktu tadi. Dan menghitungnya di server side Hasilnya di dashboard akan kelihatan active time, atau eaktu aktif dalam satuan
+"Jam menit"
+Kalau cuman sebentar misal kayak "1j 16m" atau cuman "16m" aja kalau di bawah 1 jam. Lalu kalau lebih lagi maka akan menjadi
+"Hari, jam menit" gitu misal
+"1h 6j 12m" nahh gituu di dashboard nya. Jadi untuk mengetahui selama berapa waktu ussr itu online. Jadi setiap dia keluar dan masuk maka itu di reset kembali ke "0m" karena data UUID sementara di hapus.
+
+Oh iya, di bagian .env juga kamu tambahin "compute_device" nanti pilihannya ada 3, ada GPU, ada CPU, dan ada Auto.
+Nahh kalau di set GPU maka python akan menginstal sparator GPU only, lalu kalau yang CPU maka akan menginstal yang CPU only. Kalau Auto maka dia akan ngecek sebelum install, apakah ada cuda atau environment pendukung GPU? Kalau enggak maka install yang CPU dan jalankan sebagai CPU. Jika cuda tersedia atau kebutuhan untuk GPU tersedia maka install yang GPU dan pakai GPU.
+
+Device spesification
+Nahh di hamburger admin, ada yang namanya "System monitoring" 
+
+Disana ada graphics real-time jika di buka mengenai
+CPU Loads, GPU Loads, VRAM, RAM, Storage, and Network.
+Jadi server akan terus mengirim data saat admin berada di page itu.
+
+Dan oh iya semuanya pakaikan aja bahasa inggris full sekarang biar konsisten.
+
+Lalu untuk tugas monitoring kita serahkan ke "system_monitoring.py" fungsinya adalah menangani api dan nge push data lewat websoket secara real-time dan mengecek semua sumber daya yang ada di server.
+
+Dan di web page ini juga terdapat pemantauan apakah support cuda, lalu apakah support cpu only, dan CPU nya berapa cores, lalu cuda cores nya berapa dll yang tetsedia.
+
+Ohh iyaa user biasa maupun admin dapat mengubah password nya sendiri saat udah masuk ke dashboard mereka masing masing.
+
+Lalu username dan email gak boleh sama dan itu harus unik untuk setiap user alias gaboleh sama.
+
+Lalu di dashboard utama di kiri atas kamu taruh icon "D2NC Studios" sebagai nama Team aja, lalu di kanan atas kamu taruh foto profile usersnya dan username nya dia di sebelahnya.
+
+Lalu saat foto profile atau username di klik maka dia akan memunculkan modal untuk account, disana ada change profile picture, lalu change username. Dan setiap kali ganti username muncul modal untuk memasukkan password.
+
+Lalu di settings setiao user ada menu "Account" yang ketika di klik akan muncul menu yang sama kayak
+Change profile pictures, change username, dan tapi ada tambahan change pasword.
+
+Lalu ini di kontrol oleh
+account.html
+account.css
+account.js
+Yang ada di folder public.
+
+Lalu monitoring tadi di tangani oleh
+system_monitor.html
+system_monitor.css
+system_monitor.js
+Di folder public.
+
+Dan sebelum semuanya login, biarpun mereka menipu lewat memasukkan sendiri URL di URL Bar supaya bisa membobol tanpa login maka system akan menolaknya. Kamu buat beberapa page khusus untuk error ini misal
+500.html
+404.html
+Dan error lainnya supaya bisa agar website nya lebih profesional.
