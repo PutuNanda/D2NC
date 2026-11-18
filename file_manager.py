@@ -110,6 +110,30 @@ def safe_path(user, relative=""):
     return candidate
 
 
+def _folder_size(folder):
+    if folder.is_symlink():
+        return 0
+    total = 0
+    pending = [folder]
+    while pending:
+        current = pending.pop()
+        try:
+            children = current.iterdir()
+            for child in children:
+                try:
+                    if child.name == "profile.png" or child.is_symlink():
+                        continue
+                    if child.is_dir():
+                        pending.append(child)
+                    elif child.is_file():
+                        total += child.stat().st_size
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return total
+
+
 def list_directory(user, relative=""):
     folder = safe_path(user, relative)
     if not folder.exists() or not folder.is_dir():
@@ -126,7 +150,7 @@ def list_directory(user, relative=""):
             "name": item.name,
             "path": rel,
             "type": "folder" if item.is_dir() else "file",
-            "size": 0 if item.is_dir() else stat.st_size,
+            "size": _folder_size(item) if item.is_dir() else stat.st_size,
             "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
             "uploaded_at": metadata.get(rel, {}).get("uploaded_at"),
             "extension": item.suffix.lower() if item.is_file() else "",

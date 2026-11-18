@@ -23,6 +23,16 @@ function showMessage(text, error = false) {
   message.classList.toggle("error", error);
 }
 
+function clearSelection() {
+  selected.clear();
+  for (const row of list.querySelectorAll(".manager-row")) row.classList.remove("selected");
+}
+
+$(".manager-list-wrap").addEventListener("click", (event) => {
+  if (event.target.closest(".manager-row, .manager-columns")) return;
+  clearSelection();
+});
+
 function renderBreadcrumbs() {
   const crumbs = $("#breadcrumbs");
   crumbs.replaceChildren();
@@ -99,7 +109,7 @@ function renderItems(items) {
 
     const size = document.createElement("span");
     size.className = "manager-cell file-size";
-    size.textContent = item.type === "folder" ? "\u2014" : formatBytes(item.size);
+    size.textContent = formatBytes(item.size);
 
     const modified = document.createElement("span");
     modified.className = "manager-cell file-date";
