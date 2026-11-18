@@ -33,13 +33,6 @@
             <h1>File Manager</h1>
             <p class="muted">Organize uploads and separation results. Profile images are kept outside this workspace.</p>
           </div>
-          <div class="toolbar manager-toolbar">
-            <button class="button button-subtle" id="new-folder">New folder</button>
-            <button class="button button-subtle" id="paste">Paste</button>
-            <button class="button button-subtle" id="zip-selected">Zip selected</button>
-            <button class="button button-subtle" id="move-selected">Move selected</button>
-            <button class="button button-subtle" id="delete-selected">Delete selected</button>
-          </div>
         </section>
         <div class="manager-location"><div class="breadcrumbs" id="breadcrumbs"></div></div>
         <section class="manager-list-wrap" aria-label="Workspace files">
@@ -60,6 +53,19 @@
       </div>
       <audio id="audio-preview" controls preload="none"></audio>
     </div>
+  </dialog>
+  <dialog id="action-dialog" class="action-dialog" aria-labelledby="action-dialog-title" aria-describedby="action-dialog-description">
+    <form id="action-dialog-form" class="action-dialog-form" novalidate>
+      <h2 id="action-dialog-title"></h2>
+      <p id="action-dialog-description" class="muted" hidden></p>
+      <label id="action-dialog-label" class="action-dialog-label" for="action-dialog-input" hidden></label>
+      <input id="action-dialog-input" class="action-dialog-input" type="text" autocomplete="off" hidden>
+      <p id="action-dialog-error" class="action-dialog-error" aria-live="polite" hidden></p>
+      <div class="action-dialog-actions">
+        <button id="action-dialog-cancel" class="button button-subtle" type="button">Cancel</button>
+        <button id="action-dialog-submit" class="button" type="submit">Continue</button>
+      </div>
+    </form>
   </dialog>
   <div id="context-menu" class="context-menu hidden"></div>
   <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>

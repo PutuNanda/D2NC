@@ -2,6 +2,11 @@ const $ = (selector) => document.querySelector(selector);
 const list = $("#manager-list");
 const message = $("#message");
 const menu = $("#context-menu");
+const desktopContextMenu = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+const actionDialog = $("#action-dialog");
+const actionForm = $("#action-dialog-form");
+const actionInput = $("#action-dialog-input");
+let actionDialogResolve = null;
 let currentPath = "";
 let selected = new Set();
 let clipboard = [];
@@ -22,6 +27,60 @@ function showMessage(text, error = false) {
   message.textContent = text;
   message.classList.toggle("error", error);
 }
+
+function openActionDialog({ title, description = "", label = "", value = "", submitLabel = "Continue", hasInput = true, required = true, danger = false }) {
+  $("#action-dialog-title").textContent = title;
+  const descriptionElement = $("#action-dialog-description");
+  descriptionElement.textContent = description;
+  descriptionElement.hidden = !description;
+  const labelElement = $("#action-dialog-label");
+  labelElement.textContent = label;
+  labelElement.hidden = !hasInput;
+  actionInput.hidden = !hasInput;
+  actionInput.value = value;
+  actionInput.dataset.required = String(required);
+  $("#action-dialog-error").hidden = true;
+  const submit = $("#action-dialog-submit");
+  submit.textContent = submitLabel;
+  submit.classList.toggle("button-danger", danger);
+
+  return new Promise((resolve) => {
+    actionDialogResolve = resolve;
+    actionDialog.showModal();
+    requestAnimationFrame(() => (hasInput ? actionInput : $("#action-dialog-cancel")).focus());
+  });
+}
+
+function finishActionDialog(value = null) {
+  const resolve = actionDialogResolve;
+  actionDialogResolve = null;
+  if (actionDialog.open) actionDialog.close();
+  if (resolve) resolve(value);
+}
+
+actionForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!actionInput.hidden) {
+    const value = actionInput.value.trim();
+    if (!value && actionInput.dataset.required === "true") {
+      const error = $("#action-dialog-error");
+      error.textContent = "Please enter a value.";
+      error.hidden = false;
+      actionInput.focus();
+      return;
+    }
+    finishActionDialog(value);
+    return;
+  }
+  finishActionDialog(true);
+});
+$("#action-dialog-cancel").onclick = () => finishActionDialog();
+actionDialog.addEventListener("close", () => {
+  if (actionDialogResolve) finishActionDialog();
+});
+actionDialog.addEventListener("click", (event) => {
+  if (event.target === actionDialog) finishActionDialog();
+});
 
 function clearSelection() {
   selected.clear();
@@ -144,12 +203,11 @@ function renderItems(items) {
       openAudioPreview(item);
     };
     row.oncontextmenu = (event) => {
+      if (!desktopContextMenu) return;
       event.preventDefault();
-      if (!selected.has(item.path)) {
-        selected.clear();
-        selectOnly(item.path);
-      }
-      showMenu(event.clientX, event.clientY, item);
+      event.stopPropagation();
+      if (!selected.has(item.path)) selectOnly(item.path);
+      showItemMenu(event.clientX, event.clientY, item);
     };
     list.append(row);
   }
@@ -169,24 +227,51 @@ function selectOnly(path) {
   for (const row of list.querySelectorAll(".manager-row")) row.classList.toggle("selected", row.dataset.path === path);
 }
 function hideMenu() { menu.classList.add("hidden"); }
-function showMenu(x, y, item) {
+function showMenu(x, y, actions) {
   menu.replaceChildren();
-  const actions = [
-    ["Rename", () => renameItem(item.path)], ["Move", () => moveItems([item.path])],
-    ["Copy", () => copyItems([item.path])], ["Zip", () => zipItems([item.path])],
-    ...(item.extension === ".zip" ? [["Extract", () => runAction("unzip", { path: item.path, destination: currentPath })]] : []),
-    ["Delete", () => deleteItems([item.path])],
-  ];
   for (const [label, callback] of actions) {
     const button = document.createElement("button");
     button.textContent = label;
     button.onclick = () => { hideMenu(); callback(); };
     menu.append(button);
   }
-  menu.style.left = `${Math.min(x, innerWidth - 185)}px`;
-  menu.style.top = `${Math.min(y, innerHeight - 210)}px`;
+  menu.style.left = "0px";
+  menu.style.top = "0px";
   menu.classList.remove("hidden");
+  const bounds = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(x, innerWidth - bounds.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, innerHeight - bounds.height - 8))}px`;
 }
+
+function showItemMenu(x, y, item) {
+  const paths = [...selected];
+  const multiple = paths.length > 1;
+  const actions = [];
+  if (!multiple) actions.push(["Rename", () => renameItem(item.path)]);
+  actions.push(
+    [multiple ? "Move selected" : "Move", () => moveItems(paths)],
+    [multiple ? "Copy selected" : "Copy", () => copyItems(paths)],
+    [multiple ? "ZIP selected" : "ZIP", () => zipItems(paths)],
+  );
+  if (!multiple && item.extension === ".zip") {
+    actions.push(["Extract", () => runAction("unzip", { path: item.path, destination: currentPath })]);
+  }
+  actions.push([multiple ? "Delete selected" : "Delete", () => deleteItems(paths)]);
+  showMenu(x, y, actions);
+}
+
+function showEmptyMenu(x, y) {
+  const actions = [["New Folder", createFolder]];
+  if (clipboard.length) actions.push(["Paste", () => runAction("paste", { destination: currentPath, clipboard })]);
+  showMenu(x, y, actions);
+}
+
+$(".manager-list-wrap").addEventListener("contextmenu", (event) => {
+  if (!desktopContextMenu || event.target.closest(".manager-row")) return;
+  event.preventDefault();
+  showEmptyMenu(event.clientX, event.clientY);
+});
+
 document.addEventListener("click", (event) => { if (!menu.contains(event.target)) hideMenu(); });
 
 $("#close-audio-preview").onclick = () => $("#audio-preview-dialog").close();
@@ -207,6 +292,7 @@ async function runAction(action, data = {}) {
       body: JSON.stringify({ action, ...data }),
     });
     if (result.clipboard) clipboard = result.clipboard;
+    if (action === "paste") clipboard = [];
     if (action === "copy") showMessage(`${clipboard.length} item(s) copied.`);
     else {
       showMessage("Changes saved.");
@@ -217,31 +303,63 @@ async function runAction(action, data = {}) {
   }
 }
 async function renameItem(path) {
-  const name = prompt("New name", path.split("/").pop());
+  const name = await openActionDialog({
+    title: "Rename item",
+    description: "Enter a new name for this item.",
+    label: "New name",
+    value: path.split("/").pop(),
+    submitLabel: "Rename",
+  });
   if (name) await runAction("rename", { path, name });
 }
 async function moveItems(paths) {
-  const destination = prompt("Destination folder path (for example uploads or workstation)", currentPath);
+  const destination = await openActionDialog({
+    title: paths.length > 1 ? "Move selected items" : "Move item",
+    description: "Enter the destination folder path. Leave it empty for the workspace root.",
+    label: "Destination folder",
+    value: currentPath,
+    submitLabel: "Move",
+    required: false,
+  });
   if (destination !== null) for (const path of paths) await runAction("move", { path, destination });
 }
 async function copyItems(paths) { await runAction("copy", { paths }); }
 async function zipItems(paths) {
-  const name = prompt("Archive name", "archive.zip");
+  if (!paths.length) return;
+  const existingNames = new Set([...list.querySelectorAll(".manager-row .file-title strong")].map((node) => node.textContent.toLocaleLowerCase()));
+  let name = "archive.zip";
+  let index = 1;
+  while (existingNames.has(name.toLocaleLowerCase())) name = `archive-${index++}.zip`;
+  name = await openActionDialog({
+    title: paths.length > 1 ? "ZIP selected items" : "Create ZIP archive",
+    description: `The archive will contain ${paths.length} selected item${paths.length === 1 ? "" : "s"}.`,
+    label: "Archive name",
+    value: name,
+    submitLabel: "Create ZIP",
+  });
   if (name) await runAction("zip", { paths, destination: currentPath, name });
 }
 async function deleteItems(paths) {
-  if (!confirm(`Delete ${paths.length} selected item(s)?`)) return;
+  const confirmed = await openActionDialog({
+    title: paths.length > 1 ? "Delete selected items?" : "Delete item?",
+    description: `This will permanently delete ${paths.length} selected item${paths.length === 1 ? "" : "s"}. This action cannot be undone.`,
+    hasInput: false,
+    submitLabel: "Delete",
+    danger: true,
+  });
+  if (!confirmed) return;
   for (const path of paths) await runAction("delete", { path });
 }
 
-$("#new-folder").onclick = async () => {
-  const name = prompt("Folder name");
+async function createFolder() {
+  const name = await openActionDialog({
+    title: "Create new folder",
+    description: `Create a folder in ${currentPath || "Workspace"}.`,
+    label: "Folder name",
+    submitLabel: "Create folder",
+  });
   if (name) await runAction("mkdir", { path: currentPath, name });
-};
-$("#paste").onclick = () => runAction("paste", { destination: currentPath, clipboard });
-$("#zip-selected").onclick = () => selected.size ? zipItems([...selected]) : showMessage("Select one or more items first.", true);
-$("#move-selected").onclick = () => selected.size ? moveItems([...selected]) : showMessage("Select one or more items first.", true);
-$("#delete-selected").onclick = () => selected.size ? deleteItems([...selected]) : showMessage("Select one or more items first.", true);
+}
 $("#logout").onclick = async () => { try { await requestJSON("/api/logout", { method: "POST" }); } finally { location.replace("/"); } };
 
 

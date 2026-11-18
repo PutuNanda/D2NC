@@ -218,11 +218,13 @@ def perform(user, action, data):
         _metadata_relocate(user, old_rel, target.relative_to(root).as_posix())
         return {"path": target.relative_to(root).as_posix()}
     if action == "zip":
-        paths = data.get("paths") or [data.get("path", "")]
+        paths = list(dict.fromkeys(data.get("paths") or [data.get("path", "")]))
         selected = [safe_path(user, p) for p in paths]
         if not selected or any(not p.exists() for p in selected):
             raise FileNotFoundError("A selected item no longer exists.")
         destination = safe_path(user, data.get("destination", ""))
+        if not destination.is_dir():
+            raise ValueError("Choose an existing destination folder.")
         name = str(data.get("name", "archive.zip")).strip() or "archive.zip"
         if not name.lower().endswith(".zip"):
             name += ".zip"
@@ -230,13 +232,41 @@ def perform(user, action, data):
         if archive.exists():
             raise FileExistsError("An archive with that name already exists.")
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+            added = set()
             for item in selected:
                 if item.is_file():
-                    zf.write(item, item.relative_to(root).as_posix())
-                else:
-                    for child in item.rglob("*"):
-                        if child.is_file() and child.resolve() != archive.resolve():
-                            zf.write(child, child.relative_to(root).as_posix())
+                    relative = item.relative_to(root).as_posix()
+                    if relative not in added and item.resolve() != archive.resolve():
+                        zf.write(item, relative)
+                        added.add(relative)
+                    continue
+                if not item.is_dir() or item.is_symlink():
+                    continue
+                item_relative = item.relative_to(root).as_posix()
+                directory_entry = f"{item_relative.rstrip('/')}/"
+                if directory_entry not in added:
+                    zf.write(item, directory_entry)
+                    added.add(directory_entry)
+                pending = [item]
+                while pending:
+                    current = pending.pop()
+                    try:
+                        children = sorted(current.iterdir(), key=lambda child: child.name.casefold())
+                    except OSError:
+                        continue
+                    for child in children:
+                        if child.name == "profile.png" or child.is_symlink():
+                            continue
+                        relative = child.relative_to(root).as_posix()
+                        if child.is_dir():
+                            directory_entry = f"{relative.rstrip('/')}/"
+                            if directory_entry not in added:
+                                zf.write(child, directory_entry)
+                                added.add(directory_entry)
+                            pending.append(child)
+                        elif child.is_file() and child.resolve() != archive.resolve() and relative not in added:
+                            zf.write(child, relative)
+                            added.add(relative)
         return {"path": archive.relative_to(root).as_posix()}
     if action == "unzip":
         if not source.is_file() or source.suffix.lower() != ".zip":
