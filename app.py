@@ -691,6 +691,17 @@ def separate_audio():
         return jsonify(error=str(exc)), 400
 
 
+@app.post("/api/jobs/<job_id>/cancel")
+@require_user
+def cancel_separation_job(job_id):
+    job = file_worker.cancel(job_id, current_user()["email"])
+    if not job:
+        return jsonify(error="Separation job not found."), 404
+    payload = {key: value for key, value in job.items() if key != "folder_name"}
+    payload["queue_position"] = file_worker.queue_position(job_id)
+    return jsonify(job=payload)
+
+
 @app.post("/api/account/username")
 @require_user
 def change_username():

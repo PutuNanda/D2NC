@@ -86,6 +86,12 @@ def record_upload(user, path, extra=None):
         metadata_path(user).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
 
+def remove_metadata(user, path):
+    root = user_root(user)
+    relative = path.resolve().relative_to(root).as_posix()
+    _metadata_delete(user, relative)
+
+
 def find_upload(user, upload_id, upload_index):
     with METADATA_LOCK:
         for relative, details in _read_metadata(user).items():

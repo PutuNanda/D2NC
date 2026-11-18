@@ -3,14 +3,21 @@
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
+import time
 import uuid
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 
 import file_manager
 import settings
 import ai_runtime
+
+
+class JobCancelled(Exception):
+    """Raised inside a worker when a user cancels a separation job."""
 
 
 class WorkerManager:
@@ -19,6 +26,8 @@ class WorkerManager:
         self.jobs = {}
         self.running = 0
         self.reserved = {}
+        self.processes = {}
+        self.cancel_requested = set()
         self.lock = threading.Condition()
         self.on_update = on_update or (lambda _job: None)
         self.started = False
@@ -67,6 +76,8 @@ class WorkerManager:
         while True:
             with self.lock:
                 limit = settings.get_config()["max_ai_running"]
+                if ai_runtime.snapshot().get("device", "CPU") == "CPU":
+                    limit = 1
                 if self.pending and self.running < limit:
                     job_id = self.pending.popleft()
                     self.running += 1
@@ -89,37 +100,114 @@ class WorkerManager:
         with self.lock:
             job = self.jobs[job_id]
         root = file_manager.WORKSPACE_DIR / job["folder_name"]
-        source = file_manager.safe_path({"folder_name": job["folder_name"]}, job["input"])
-        output = root / "workstation" / job_id
+        moved_outputs = []
         try:
+            source = file_manager.safe_path({"folder_name": job["folder_name"]}, job["input"])
+            workstation = file_manager.safe_path({"folder_name": job["folder_name"]}, "workstation")
+            self._raise_if_cancelled(job_id)
             executable = shutil.which("audio-separator")
             if not executable:
                 raise RuntimeError("audio-separator is not installed on this server.")
             if not source.is_file() or source.suffix.lower() not in file_manager.AUDIO_EXTENSIONS:
                 raise RuntimeError("The selected audio file no longer exists.")
-            output.mkdir(parents=True, exist_ok=True)
             model_file = job["model"]
             model_path = settings.MODEL_DIR / model_file
-            args = [executable, "--model_filename", model_file, "--output_dir", str(output),
-                    "--output_format", "wav", "--model_file_dir", str(model_path.parent)]
-            args.append(str(source))
             env = os.environ.copy()
-            if ai_runtime.snapshot().get("device", "CPU") == "CPU":
+            device = ai_runtime.snapshot().get("device", "CPU")
+            if device == "CPU":
                 env["CUDA_VISIBLE_DEVICES"] = ""
-            result = subprocess.run(args, capture_output=True, text=True, env=env)
-            if result.returncode:
-                detail = (result.stderr or result.stdout or "Audio separation failed.").strip()
-                raise RuntimeError(detail[-2500:])
-            files = [p.relative_to(root).as_posix() for p in output.rglob("*") if p.is_file()]
-            if not files:
-                raise RuntimeError("The separator completed without producing output files.")
-            for relative in files:
-                file_manager.record_upload({"folder_name": job["folder_name"]}, root / relative)
-            self._update(job_id, status="complete", message="Audio separation complete.", output_paths=files)
+            env["PYTHONUNBUFFERED"] = "1"
+            self._update(job_id, message=f"Preparing {model_file} on {device}. Large models can take longer.")
+            with tempfile.TemporaryDirectory(prefix=f"d2nc-separation-{job_id[:8]}-") as temporary_output:
+                args = [executable, "--model_filename", model_file, "--output_dir", temporary_output,
+                        "--output_format", "wav", "--model_file_dir", str(model_path.parent)]
+                if model_file == "htdemucs_6s.yaml":
+                    args.extend(["--demucs_overlap", "0.999"])
+                else:
+                    args.extend(["--mdxc_overlap", "50"])
+                args.append(str(source))
+                with tempfile.TemporaryFile(mode="w+b") as process_log:
+                    self._raise_if_cancelled(job_id)
+                    process = subprocess.Popen(args, stdout=process_log, stderr=subprocess.STDOUT, env=env)
+                    with self.lock:
+                        self.processes[job_id] = process
+                        cancel_on_start = job_id in self.cancel_requested
+                    if cancel_on_start:
+                        try:
+                            process.terminate()
+                        except OSError:
+                            pass
+                    started = time.monotonic()
+                    last_update = -30
+                    while process.poll() is None:
+                        if self._is_cancel_requested(job_id):
+                            try:
+                                process.terminate()
+                            except OSError:
+                                pass
+                            try:
+                                process.wait(timeout=10)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                process.wait()
+                            raise JobCancelled()
+                        elapsed = int(time.monotonic() - started)
+                        if elapsed - last_update >= 30:
+                            self._update(
+                                job_id,
+                                message=f"Running {model_file} on {device}. Elapsed {elapsed // 60}m {elapsed % 60:02d}s.",
+                            )
+                            last_update = elapsed
+                        try:
+                            process.wait(timeout=1)
+                        except subprocess.TimeoutExpired:
+                            continue
+                    with self.lock:
+                        self.processes.pop(job_id, None)
+                    self._raise_if_cancelled(job_id)
+                    if process.returncode:
+                        detail = self._process_log_tail(process_log) or "Audio separation failed."
+                        raise RuntimeError(detail[-2500:])
+                generated = [path for path in Path(temporary_output).rglob("*") if path.is_file()]
+                if not generated:
+                    raise RuntimeError("The separator completed without producing output files.")
+                output_paths = []
+                reserved_names = set()
+                for generated_file in generated:
+                    self._raise_if_cancelled(job_id)
+                    with self.lock:
+                        target = self._output_target(workstation, generated_file.name, job_id, reserved_names)
+                        shutil.move(str(generated_file), str(target))
+                    moved_outputs.append(target)
+                    output_paths.append(target.relative_to(root).as_posix())
+                self._raise_if_cancelled(job_id)
+                for target in moved_outputs:
+                    self._raise_if_cancelled(job_id)
+                    file_manager.record_upload({"folder_name": job["folder_name"]}, target)
+            with self.lock:
+                if job_id in self.cancel_requested:
+                    completed = False
+                else:
+                    self.jobs[job_id].update(status="complete", message="Audio separation complete.",
+                                             output_paths=output_paths)
+                    snapshot = dict(self.jobs[job_id])
+                    completed = True
+            if not completed:
+                raise JobCancelled()
+            self.on_update(snapshot)
+        except JobCancelled:
+            self._cleanup_outputs(job, moved_outputs)
+            self._update(job_id, status="cancelled", message="Separation cancelled.", error=None)
         except Exception as exc:
-            self._update(job_id, status="failed", message="Audio separation failed.", error=str(exc))
+            if self._is_cancel_requested(job_id):
+                self._cleanup_outputs(job, moved_outputs)
+                self._update(job_id, status="cancelled", message="Separation cancelled.", error=None)
+            else:
+                self._update(job_id, status="failed", message="Audio separation failed.", error=str(exc))
         finally:
             with self.lock:
+                self.processes.pop(job_id, None)
+                self.cancel_requested.discard(job_id)
                 self.running = max(0, self.running - 1)
                 folder = job["folder_name"]
                 self.reserved[folder] = max(0, self.reserved.get(folder, 0) - job.get("estimated_bytes", 0))
@@ -128,12 +216,91 @@ class WorkerManager:
             for queued in pending:
                 self.on_update(queued)
 
+    @staticmethod
+    def _cleanup_outputs(job, paths):
+        user = {"folder_name": job["folder_name"]}
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+                file_manager.remove_metadata(user, path)
+            except OSError:
+                continue
+
+    def _is_cancel_requested(self, job_id):
+        with self.lock:
+            return job_id in self.cancel_requested
+
+    def _raise_if_cancelled(self, job_id):
+        if self._is_cancel_requested(job_id):
+            raise JobCancelled()
+
+    @staticmethod
+    def _process_log_tail(log_file, limit=2500):
+        log_file.flush()
+        log_file.seek(0, os.SEEK_END)
+        length = log_file.tell()
+        log_file.seek(max(0, length - limit * 2))
+        return log_file.read().decode("utf-8", errors="replace")[-limit:].strip()
+
+    @staticmethod
+    def _output_target(workstation, filename, job_id, reserved_names):
+        target = workstation / filename
+        key = target.name.casefold()
+        if key not in reserved_names and not target.exists():
+            reserved_names.add(key)
+            return target
+        original = Path(filename)
+        stem, suffix = original.stem, original.suffix
+        candidate = workstation / f"{stem}_{job_id[:8]}{suffix}"
+        index = 2
+        while candidate.name.casefold() in reserved_names or candidate.exists():
+            candidate = workstation / f"{stem}_{job_id[:8]}_{index}{suffix}"
+            index += 1
+        reserved_names.add(candidate.name.casefold())
+        return candidate
+
     def _update(self, job_id, **values):
         with self.lock:
             job = self.jobs[job_id]
+            if job.get("status") == "cancelling" and "status" not in values:
+                return
             job.update(values)
             snapshot = dict(job)
         self.on_update(snapshot)
+
+    def cancel(self, job_id, email):
+        process = None
+        queued_updates = []
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job or job["email"].casefold() != email.casefold():
+                return None
+
+            if job["status"] == "queued":
+                self.pending.remove(job_id)
+                job.update(status="cancelled", message="Cancelled before processing.", error=None)
+                folder = job["folder_name"]
+                self.reserved[folder] = max(0, self.reserved.get(folder, 0) - job.get("estimated_bytes", 0))
+                snapshot = dict(job)
+                queued_updates = [dict(self.jobs[item]) for item in self.pending]
+                self.lock.notify_all()
+            elif job["status"] == "running":
+                self.cancel_requested.add(job_id)
+                job.update(status="cancelling", message="Cancelling separation...", error=None)
+                snapshot = dict(job)
+                process = self.processes.get(job_id)
+            else:
+                return dict(job)
+
+        self.on_update(snapshot)
+        for queued in queued_updates:
+            self.on_update(queued)
+        if process:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+        return snapshot
 
     def list_for(self, email):
         with self.lock:
@@ -151,7 +318,7 @@ class WorkerManager:
 
     def has_active_jobs(self, email):
         with self.lock:
-            return any(job["email"].casefold() == email.casefold() and job["status"] in {"queued", "running"}
+            return any(job["email"].casefold() == email.casefold() and job["status"] in {"queued", "running", "cancelling"}
                        for job in self.jobs.values())
 
 
