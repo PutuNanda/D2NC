@@ -1,6 +1,7 @@
 """Install and prewarm the audio-separator runtime at server startup."""
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -35,6 +36,7 @@ SETUP = {
 LOCK = threading.RLock()
 HARDWARE_INFO = None
 on_update = lambda _state: None
+logger = logging.getLogger("d2nc.ai_runtime")
 
 
 def _detect_gpu():
@@ -99,6 +101,7 @@ def _set_status(status, **values):
 
 
 def _run_streaming(command, env, stage):
+    _set_status(stage)
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, bufsize=1, env=env,
@@ -110,7 +113,6 @@ def _run_streaming(command, env, stage):
             continue
         tail.append(line)
         tail = tail[-8:]
-        _set_status(f"{stage}\n" + "\n".join(tail))
     code = process.wait()
     if code:
         raise RuntimeError("\n".join(tail) or f"Command exited with code {code}.")
@@ -222,6 +224,7 @@ def setup_runtime():
             if not executable:
                 raise RuntimeError("The install finished, but the audio-separator command was not found.")
 
+        _set_status("Verifying the AI runtime...")
         try:
             probe = _probe_runtime(env)
         except Exception as exc:
@@ -242,6 +245,7 @@ def setup_runtime():
                 raise RuntimeError("The CPU fallback install did not provide audio-separator.")
             device = "CPU"
             fallback = True
+            _set_status("Verifying the CPU runtime...")
             probe = _probe_runtime(env)
 
         _set_status(f"Runtime verified for {device}. Downloading all models shown in Separation...", device=device)
@@ -256,6 +260,7 @@ def setup_runtime():
                          requested_device=choice, gpu_name=hardware["name"], status=message, error=None)
         on_update(snapshot())
     except Exception as exc:
+        logger.error("AI runtime setup failed: %s", exc)
         with LOCK:
             SETUP.update(installing=False, installed=bool(shutil.which("audio-separator")),
                          models_ready=False, status="AI runtime setup failed.", error=str(exc)[-2500:])

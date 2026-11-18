@@ -76,8 +76,6 @@ class WorkerManager:
         while True:
             with self.lock:
                 limit = settings.get_config()["max_ai_running"]
-                if ai_runtime.snapshot().get("device", "CPU") == "CPU":
-                    limit = 1
                 if self.pending and self.running < limit:
                     job_id = self.pending.popleft()
                     self.running += 1
@@ -310,7 +308,15 @@ class WorkerManager:
         with self.lock:
             if job_id not in self.pending:
                 return 0
-            return list(self.pending).index(job_id) + 1
+            raw_position = list(self.pending).index(job_id) + 1
+            available = max(0, settings.get_config()["max_ai_running"] - self.running)
+            return max(0, raw_position - available)
+
+    def queue_count_for(self, email):
+        with self.lock:
+            available = max(0, settings.get_config()["max_ai_running"] - self.running)
+            waiting = list(self.pending)[available:]
+            return sum(self.jobs[job_id]["email"].casefold() == email.casefold() for job_id in waiting)
 
     def reserved_bytes(self, folder_name):
         with self.lock:

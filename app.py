@@ -333,6 +333,7 @@ def _is_supported_audio_upload(item, extension):
 def _push_job(job):
     payload = {key: value for key, value in job.items() if key != "folder_name"}
     payload["queue_position"] = file_worker.queue_position(job["id"])
+    payload["queue_count"] = file_worker.queue_count_for(job["email"])
     socketio.emit("job:update", payload,
                   to=f"user:{job['email'].casefold()}")
 
@@ -498,6 +499,7 @@ def dashboard():
         job.pop("folder_name", None)
     return jsonify(user=_public_user(user), storage=_storage_info(user), active_users=_active_count(),
                    active_time=_format_active_time(user["email"]), models=_model_catalog(), jobs=jobs,
+                   queue_count=file_worker.queue_count_for(user["email"]),
                    ai_installed=bool(__import__("shutil").which("audio-separator")), ai_setup=ai_runtime.snapshot(), config=settings.get_config() if is_verified_admin(user) else None)
 
 
@@ -686,7 +688,14 @@ def separate_audio():
         return jsonify(error="The compute device setting has changed. Restart the server to apply it before starting new jobs."), 409
     try:
         jobs = _verify_batch_and_enqueue(user, data.get("files"))
-        return jsonify(jobs=[{key: value for key, value in job.items() if key != "folder_name"} for job in jobs]), 202
+        payload_jobs = []
+        current_jobs = {item["id"]: item for item in file_worker.list_for(user["email"])}
+        for job in jobs:
+            current = current_jobs.get(job["id"], job)
+            payload = {key: value for key, value in current.items() if key != "folder_name"}
+            payload["queue_position"] = file_worker.queue_position(job["id"])
+            payload_jobs.append(payload)
+        return jsonify(jobs=payload_jobs, queue_count=file_worker.queue_count_for(user["email"])), 202
     except (ValueError, OSError) as exc:
         return jsonify(error=str(exc)), 400
 
@@ -699,7 +708,7 @@ def cancel_separation_job(job_id):
         return jsonify(error="Separation job not found."), 404
     payload = {key: value for key, value in job.items() if key != "folder_name"}
     payload["queue_position"] = file_worker.queue_position(job_id)
-    return jsonify(job=payload)
+    return jsonify(job=payload, queue_count=file_worker.queue_count_for(current_user()["email"]))
 
 
 @app.post("/api/account/username")

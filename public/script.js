@@ -175,7 +175,12 @@ async function startUpload() {
 function updateAiStatus(state) {
   const status = $("#ai-status");
   const ready = Boolean(state?.models_ready);
-  status.textContent = ready ? "" : state?.error || state?.status || "AI runtime is not ready.";
+  status.textContent = ready
+    ? ""
+    : state?.error
+      ? "AI runtime setup failed. Check the server console for details."
+      : state?.status || "AI runtime is not ready.";
+  status.title = state?.error || "";
   status.hidden = ready;
   $("#start-jobs").disabled = !state?.models_ready;
 }
@@ -214,6 +219,8 @@ function renderFiles() {
 }
 
 function renderJobs(items) {
+  const queueCount = items.filter((job) => job.status === "queued" && (job.queue_position || 0) > 0).length;
+  $("#queue-count").textContent = queueCount;
   items = items.filter((job) => !dismissedJobs.has(job.id));
   jobsList.replaceChildren();
   if (!items.length) {
@@ -232,7 +239,9 @@ function renderJobs(items) {
     name.textContent = job.input.split("/").pop();
     const detail = document.createElement("small");
     detail.className = "muted";
-    const position = job.status === "queued" ? `Queue ${job.queue_position || "..."}` : "";
+    const position = job.status === "queued"
+      ? job.queue_position ? `Queue ${job.queue_position}` : "Starting when capacity is available"
+      : "";
     detail.textContent = [job.model, position, job.message, job.error].filter(Boolean).join(" | ");
     meta.append(name, detail);
     const state = document.createElement("span");
@@ -263,6 +272,7 @@ async function cancelJob(jobId) {
   try {
     const result = await req(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
     jobs.set(result.job.id, result.job);
+    $("#queue-count").textContent = result.queue_count;
     renderJobs([...jobs.values()]);
   } catch (error) {
     showMessage(jobMessage, error.message, true);
@@ -284,6 +294,7 @@ async function refresh() {
   $("#active-users").textContent = `${data.active_users} active user${data.active_users === 1 ? "" : "s"}`;
   $("#active-card").textContent = data.active_users;
   $("#active-time").textContent = data.active_time;
+  $("#queue-count").textContent = data.queue_count || 0;
   catalog = data.models;
   const existingFiles = [...chosenFiles];
   chosenFiles.clear();
@@ -427,6 +438,7 @@ try {
   socket.on("active-time:update", (data) => { $("#active-time").textContent = data.active_time; });
   socket.on("job:update", (job) => {
     if (!dismissedJobs.has(job.id)) jobs.set(job.id, job);
+    $("#queue-count").textContent = job.queue_count ?? $("#queue-count").textContent;
     renderJobs([...jobs.values()]);
     if (job.status === "complete") refresh().catch(() => {});
   });
