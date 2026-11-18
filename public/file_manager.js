@@ -121,11 +121,14 @@ function renderItems(items) {
     row.append(nameCell, type, size, modified, actions);
     row.onclick = (event) => {
       if (event.ctrlKey || event.metaKey) return toggleSelection(item.path, row);
-      if (item.type === "folder") openFolder(item.path);
-      else selectOnly(item.path);
+      selectOnly(item.path);
     };
     row.ondblclick = () => {
-      if (item.type !== "file" || !item.audio) return;
+      if (item.type === "folder") {
+        openFolder(item.path);
+        return;
+      }
+      if (!item.audio) return;
       selected.delete(item.path);
       row.classList.remove("selected");
       openAudioPreview(item);
