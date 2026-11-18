@@ -52,6 +52,9 @@
 
 .manager-row:hover { border-color: #ffffff12; background: #1a202d; }
 .manager-row.selected { border-color: #777ef2; background: #20263a; }
+.manager-row.cut-pending { border-bottom-color: #8179ec; background: #29264a; color: #e0ddff; }
+.manager-row.cut-pending .file-icon { background: #393362; color: #d1ccff; }
+.manager-row.cut-pending:hover { background: #332e58; }
 
 .manager-name-cell {
   display: flex;

@@ -206,17 +206,35 @@ def perform(user, action, data):
         _metadata_delete(user, relative)
         return {"deleted": True}
     if action == "move":
+        paths = list(dict.fromkeys(data.get("paths") or [data.get("path", "")]))
+        sources = [safe_path(user, relative) for relative in paths]
+        if not sources or any(not path.exists() or path == root for path in sources):
+            raise FileNotFoundError("A selected item no longer exists.")
         destination = safe_path(user, data.get("destination", ""))
         if not destination.is_dir():
             raise ValueError("Choose an existing destination folder.")
-        target = destination / source.name
-        safe_path(user, target.relative_to(root).as_posix())
-        if target.exists():
-            raise FileExistsError("An item with that name already exists in the destination.")
-        old_rel = source.relative_to(root).as_posix()
-        shutil.move(str(source), str(target))
-        _metadata_relocate(user, old_rel, target.relative_to(root).as_posix())
-        return {"path": target.relative_to(root).as_posix()}
+        plans = []
+        target_paths = set()
+        for path in sources:
+            if path.is_dir() and (destination == path or path in destination.parents):
+                raise ValueError("A folder cannot be moved into itself.")
+            target = destination / path.name
+            safe_path(user, target.relative_to(root).as_posix())
+            if path.parent == destination:
+                plans.append((path, path, path.relative_to(root).as_posix()))
+                continue
+            target_relative = target.relative_to(root).as_posix()
+            if target.exists() or target_relative in target_paths:
+                raise FileExistsError(f"{target.name} already exists in the destination.")
+            target_paths.add(target_relative)
+            plans.append((path, target, path.relative_to(root).as_posix()))
+        moved_paths = []
+        for path, target, old_relative in plans:
+            if path != target:
+                shutil.move(str(path), str(target))
+                _metadata_relocate(user, old_relative, target.relative_to(root).as_posix())
+            moved_paths.append(target.relative_to(root).as_posix())
+        return {"paths": moved_paths}
     if action == "zip":
         paths = list(dict.fromkeys(data.get("paths") or [data.get("path", "")]))
         selected = [safe_path(user, p) for p in paths]
@@ -285,7 +303,7 @@ def perform(user, action, data):
                 record_upload(user, extracted)
         return {"path": destination.relative_to(root).as_posix()}
     if action == "copy":
-        session_data = data.get("clipboard") or []
+        session_data = []
         paths = data.get("paths") or [data.get("path", "")]
         for relative in paths:
             path = safe_path(user, relative)

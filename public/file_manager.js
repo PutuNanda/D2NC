@@ -10,6 +10,7 @@ let actionDialogResolve = null;
 let currentPath = "";
 let selected = new Set();
 let clipboard = [];
+let clipboardMode = "copy";
 
 const formatBytes = (n) => {
   if (n == null) return "-";
@@ -87,6 +88,19 @@ function clearSelection() {
   for (const row of list.querySelectorAll(".manager-row")) row.classList.remove("selected");
 }
 
+function refreshCutStyles() {
+  const cutPaths = new Set(clipboardMode === "move" ? clipboard : []);
+  for (const row of list.querySelectorAll(".manager-row")) {
+    row.classList.toggle("cut-pending", cutPaths.has(row.dataset.path));
+  }
+}
+
+function clearClipboard() {
+  clipboard = [];
+  clipboardMode = "copy";
+  refreshCutStyles();
+}
+
 $(".manager-list-wrap").addEventListener("click", (event) => {
   if (event.target.closest(".manager-row, .manager-columns")) return;
   clearSelection();
@@ -148,6 +162,7 @@ function renderItems(items) {
     row.className = "manager-row";
     row.dataset.path = item.path;
     row.setAttribute("role", "listitem");
+    row.classList.toggle("cut-pending", clipboardMode === "move" && clipboard.includes(item.path));
 
     const nameCell = document.createElement("div");
     nameCell.className = "manager-name-cell";
@@ -249,7 +264,7 @@ function showItemMenu(x, y, item) {
   const actions = [];
   if (!multiple) actions.push(["Rename", () => renameItem(item.path)]);
   actions.push(
-    [multiple ? "Move selected" : "Move", () => moveItems(paths)],
+    [multiple ? "Move selected" : "Move", () => cutItems(paths)],
     [multiple ? "Copy selected" : "Copy", () => copyItems(paths)],
     [multiple ? "ZIP selected" : "ZIP", () => zipItems(paths)],
   );
@@ -262,7 +277,7 @@ function showItemMenu(x, y, item) {
 
 function showEmptyMenu(x, y) {
   const actions = [["New Folder", createFolder]];
-  if (clipboard.length) actions.push(["Paste", () => runAction("paste", { destination: currentPath, clipboard })]);
+  if (clipboard.length) actions.push(["Paste", pasteClipboard]);
   showMenu(x, y, actions);
 }
 
@@ -291,15 +306,21 @@ async function runAction(action, data = {}) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, ...data }),
     });
-    if (result.clipboard) clipboard = result.clipboard;
-    if (action === "paste") clipboard = [];
+    if (Array.isArray(result.clipboard)) {
+      clipboard = result.clipboard;
+      clipboardMode = "copy";
+      refreshCutStyles();
+    }
+    if (action === "paste") clearClipboard();
     if (action === "copy") showMessage(`${clipboard.length} item(s) copied.`);
     else {
       showMessage("Changes saved.");
       await openFolder(currentPath);
     }
+    return true;
   } catch (error) {
     showMessage(error.message, true);
+    return false;
   }
 }
 async function renameItem(path) {
@@ -312,18 +333,22 @@ async function renameItem(path) {
   });
   if (name) await runAction("rename", { path, name });
 }
-async function moveItems(paths) {
-  const destination = await openActionDialog({
-    title: paths.length > 1 ? "Move selected items" : "Move item",
-    description: "Enter the destination folder path. Leave it empty for the workspace root.",
-    label: "Destination folder",
-    value: currentPath,
-    submitLabel: "Move",
-    required: false,
-  });
-  if (destination !== null) for (const path of paths) await runAction("move", { path, destination });
+function cutItems(paths) {
+  clipboard = [...new Set(paths)];
+  clipboardMode = "move";
+  clearSelection();
+  refreshCutStyles();
+  showMessage(`${clipboard.length} item(s) marked to move. Open a destination folder and choose Paste.`);
 }
 async function copyItems(paths) { await runAction("copy", { paths }); }
+async function pasteClipboard() {
+  const paths = [...clipboard];
+  if (!paths.length) return;
+  const success = clipboardMode === "move"
+    ? await runAction("move", { paths, destination: currentPath })
+    : await runAction("paste", { destination: currentPath, clipboard: paths });
+  if (success) clearClipboard();
+}
 async function zipItems(paths) {
   if (!paths.length) return;
   const existingNames = new Set([...list.querySelectorAll(".manager-row .file-title strong")].map((node) => node.textContent.toLocaleLowerCase()));
