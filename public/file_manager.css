@@ -1,1 +1,130 @@
-.manager-row{min-height:57px}.manager-row .file-title small{font-variant-numeric:tabular-nums}.preview audio{display:block;max-width:720px}.toolbar{justify-content:flex-end}.section-heading .breadcrumbs{margin-right:auto}@media(max-width:700px){.section-heading{align-items:flex-start;flex-direction:column}.toolbar{justify-content:flex-start;width:100%}}
+#file-manager-content {
+  width: 100%;
+  max-width: none;
+  padding: 24px clamp(20px, 4vw, 54px) 70px;
+}
+
+.manager-page-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin: 0 0 18px;
+}
+
+.manager-page-heading h1 { font-size: clamp(1.8rem, 3vw, 2.35rem); }
+.manager-page-heading .muted { max-width: 650px; margin: 7px 0 0; }
+.manager-toolbar { justify-content: flex-end; gap: 8px; }
+.manager-toolbar .button { padding: 8px 11px; white-space: nowrap; }
+
+.manager-location {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.manager-list-wrap { width: 100%; }
+.manager-list { display: block; }
+
+.manager-columns,
+.manager-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) minmax(100px, .75fr) minmax(90px, .65fr) minmax(170px, 1.2fr) 100px;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px;
+}
+
+.manager-columns {
+  min-height: 39px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 650;
+}
+
+.manager-row {
+  min-height: 54px;
+  border: 0;
+  border-bottom: 1px solid #ffffff0b;
+  border-radius: 0;
+  background: transparent;
+  cursor: default;
+}
+
+.manager-row:hover { border-color: #ffffff12; background: #1a202d; }
+.manager-row.selected { border-color: #777ef2; background: #20263a; }
+
+.manager-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.manager-name-cell .file-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manager-name-cell .file-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .89rem; font-weight: 550; }
+
+.manager-row .file-icon {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: #222a3a;
+  color: #b5baff;
+  font-size: 1.05rem;
+}
+
+.manager-cell { min-width: 0; overflow: hidden; color: #bdc4d2; font-size: .82rem; text-overflow: ellipsis; white-space: nowrap; }
+.manager-cell.file-size, .manager-cell.file-date { color: var(--muted); font-variant-numeric: tabular-nums; }
+.manager-actions { display: flex; justify-content: flex-end; }
+.manager-actions .button { padding: 6px 9px; font-size: .78rem; }
+.manager-empty { grid-column: 1 / -1; margin: 0; padding: 24px 14px; color: var(--muted); font-size: .88rem; }
+
+.audio-preview-dialog {
+  width: min(640px, calc(100% - 28px));
+  max-height: calc(100vh - 40px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #151a24;
+  color: var(--text);
+  box-shadow: 0 25px 80px #000a;
+}
+
+.audio-preview-dialog::backdrop { background: #05070ccc; backdrop-filter: blur(3px); }
+.audio-preview-content { padding: 22px; }
+.audio-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.audio-preview-heading .eyebrow { margin-bottom: 6px; }
+.audio-preview-heading h2 { overflow-wrap: anywhere; }
+.audio-preview-content audio { display: block; width: 100%; margin-top: 20px; }
+
+@media (max-width: 1050px) {
+  .manager-page-heading { flex-direction: column; gap: 16px; }
+  .manager-toolbar { justify-content: flex-start; width: 100%; }
+  .manager-columns, .manager-row {
+    grid-template-columns: minmax(180px, 2fr) minmax(84px, .75fr) minmax(76px, .65fr) minmax(140px, 1.2fr) 88px;
+    gap: 9px;
+    padding-inline: 10px;
+  }
+}
+
+@media (max-width: 700px) {
+  #file-manager-content { padding-top: 20px; }
+  .manager-page-heading { margin-bottom: 15px; }
+  .manager-toolbar { gap: 7px; }
+  .manager-toolbar .button { padding: 7px 9px; font-size: .78rem; }
+  .manager-columns { display: none; }
+  .manager-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 10px 8px; }
+  .manager-name-cell { grid-column: 1; grid-row: 1; }
+  .manager-cell.file-type { grid-column: 1; grid-row: 2; margin-left: 43px; font-size: .74rem; }
+  .manager-cell.file-size, .manager-cell.file-date { display: none; }
+  .manager-actions { grid-column: 2; grid-row: 1 / 3; }
+  .manager-empty { padding: 22px 8px; }
+  .manager-location { min-height: 38px; }
+  .audio-preview-content { padding: 16px; }
+}

@@ -55,11 +55,21 @@ async function openFolder(path = currentPath) {
   }
 }
 
+function openAudioPreview(item) {
+  const dialog = $("#audio-preview-dialog");
+  const audio = $("#audio-preview");
+  $("#audio-preview-name").textContent = item.name;
+  audio.src = `/api/files/preview?path=${encodeURIComponent(item.path)}`;
+  audio.load();
+  if (!dialog.open) dialog.showModal();
+  audio.play().catch(() => {});
+}
+
 function renderItems(items) {
   list.replaceChildren();
   if (!items.length) {
     const empty = document.createElement("p");
-    empty.className = "muted";
+    empty.className = "manager-empty";
     empty.textContent = "This folder is empty.";
     list.append(empty);
     return;
@@ -68,33 +78,57 @@ function renderItems(items) {
     const row = document.createElement("div");
     row.className = "manager-row";
     row.dataset.path = item.path;
+    row.setAttribute("role", "listitem");
+
+    const nameCell = document.createElement("div");
+    nameCell.className = "manager-name-cell";
     const icon = document.createElement("span");
     icon.className = "file-icon";
-    icon.textContent = item.type === "folder" ? "Folder" : (item.audio ? "Audio" : "File");
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = item.type === "folder" ? "\u{1F4C1}" : (item.audio ? "\u266B" : "\u25A4");
     const title = document.createElement("span");
     title.className = "file-title";
     const name = document.createElement("strong");
     name.textContent = item.name;
-    const details = document.createElement("small");
-    const date = item.uploaded_at || item.modified_at;
-    details.textContent = `${item.type === "folder" ? "Folder" : item.extension || "File"} | ${item.type === "folder" ? "-" : formatBytes(item.size)} | ${date ? new Date(date).toLocaleString() : ""}`;
-    title.append(name, details);
-    row.append(icon, title);
+    title.append(name);
+    nameCell.append(icon, title);
+
+    const type = document.createElement("span");
+    type.className = "manager-cell file-type";
+    type.textContent = item.type === "folder" ? "File folder" : (item.extension ? item.extension.slice(1).toUpperCase() : (item.audio ? "Audio file" : "File"));
+
+    const size = document.createElement("span");
+    size.className = "manager-cell file-size";
+    size.textContent = item.type === "folder" ? "\u2014" : formatBytes(item.size);
+
+    const modified = document.createElement("span");
+    modified.className = "manager-cell file-date";
+    const date = item.modified_at || item.uploaded_at;
+    modified.textContent = date ? new Date(date).toLocaleString() : "\u2014";
+
+    const actions = document.createElement("div");
+    actions.className = "manager-actions";
     if (item.type === "file") {
-      const size = document.createElement("span");
-      size.className = "file-size";
-      size.textContent = formatBytes(item.size);
       const download = document.createElement("a");
       download.className = "button button-subtle";
       download.href = `/api/files/download?path=${encodeURIComponent(item.path)}`;
       download.textContent = "Download";
+      download.setAttribute("aria-label", `Download ${item.name}`);
       download.onclick = (event) => event.stopPropagation();
-      row.append(size, download);
+      actions.append(download);
     }
+
+    row.append(nameCell, type, size, modified, actions);
     row.onclick = (event) => {
       if (event.ctrlKey || event.metaKey) return toggleSelection(item.path, row);
       if (item.type === "folder") openFolder(item.path);
-      else if (item.audio) preview(item);
+      else selectOnly(item.path);
+    };
+    row.ondblclick = () => {
+      if (item.type !== "file" || !item.audio) return;
+      selected.delete(item.path);
+      row.classList.remove("selected");
+      openAudioPreview(item);
     };
     row.oncontextmenu = (event) => {
       event.preventDefault();
@@ -121,12 +155,6 @@ function selectOnly(path) {
   selected = new Set([path]);
   for (const row of list.querySelectorAll(".manager-row")) row.classList.toggle("selected", row.dataset.path === path);
 }
-function preview(item) {
-  $("#preview-name").textContent = item.name;
-  const audio = $("#audio-preview");
-  audio.src = `/api/files/preview?path=${encodeURIComponent(item.path)}`;
-  audio.load();
-}
 function hideMenu() { menu.classList.add("hidden"); }
 function showMenu(x, y, item) {
   menu.replaceChildren();
@@ -147,6 +175,17 @@ function showMenu(x, y, item) {
   menu.classList.remove("hidden");
 }
 document.addEventListener("click", (event) => { if (!menu.contains(event.target)) hideMenu(); });
+
+$("#close-audio-preview").onclick = () => $("#audio-preview-dialog").close();
+$("#audio-preview-dialog").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) event.currentTarget.close();
+});
+$("#audio-preview-dialog").addEventListener("close", () => {
+  const audio = $("#audio-preview");
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+});
 
 async function runAction(action, data = {}) {
   try {
