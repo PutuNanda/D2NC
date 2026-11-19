@@ -289,7 +289,8 @@ async function refresh() {
     chosenFiles.clear();
     jobs.clear();
   }
-  $("#monitor-link").classList.toggle("hidden", data.user.status !== "admin");
+  $("#monitor-link").classList.toggle("hidden", !data.config);
+  $("#users-link").classList.toggle("hidden", !data.config);
   updateStorage(data.storage);
   $("#active-users").textContent = `${data.active_users} active user${data.active_users === 1 ? "" : "s"}`;
   $("#active-card").textContent = data.active_users;

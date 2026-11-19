@@ -11,6 +11,7 @@ import secrets
 import shutil
 import sys
 import sysconfig
+import subprocess
 import threading
 import uuid
 import zipfile
@@ -27,6 +28,7 @@ import file_manager
 import ai_runtime
 import settings
 import system_monitoring
+import users as user_management
 from worker import file_worker
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -51,6 +53,7 @@ PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
 file_manager.WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 env_values = settings.ensure_env_file()
+settings.ensure_model_properties_file()
 if "ENCRYPTION_KEY" not in env_values:
     env_values["ENCRYPTION_KEY"] = Fernet.generate_key().decode("ascii")
 if "FLASK_SECRET_KEY" not in env_values:
@@ -367,10 +370,38 @@ def _verify_batch_and_enqueue(user, entries):
             raise ValueError("A selected audio file is missing or unsupported.")
         if model not in allowed_models:
             raise ValueError("Choose a supported separation model for every file.")
-        outputs = next(item["outputs"] for item in FALLBACK_MODELS if item["file"] == model)
-        estimated += source.stat().st_size * outputs
+        model_info = next(item for item in FALLBACK_MODELS if item["file"] == model)
+        outputs = model_info["outputs"]
+        source_bytes = source.stat().st_size
+        estimated_file_bytes = source_bytes * outputs
+        if source.suffix.lower() not in {".wav", ".aiff"}:
+            estimated_file_bytes *= 12
+        ffprobe = shutil.which("ffprobe")
+        if ffprobe:
+            try:
+                probe = subprocess.run(
+                    [ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries",
+                     "format=duration:stream=channels", "-of", "json", str(source)],
+                    capture_output=True, text=True, timeout=20, check=True,
+                )
+                details = json.loads(probe.stdout)
+                duration = float(details.get("format", {}).get("duration", 0))
+                streams = details.get("streams", [])
+                channels = int(streams[0].get("channels", 2)) if streams else 2
+                sample_rate = settings.get_model_properties()["models"][model]["sample_rate"]
+                if math.isfinite(duration) and duration > 0 and channels > 0:
+                    estimated_file_bytes = max(
+                        estimated_file_bytes,
+                        math.ceil(duration * sample_rate * min(max(channels, 2), 6) * 4 * outputs),
+                    )
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+                if source.suffix.lower() not in {".wav", ".aiff"}:
+                    estimated_file_bytes = max(estimated_file_bytes, source_bytes * outputs * 12)
+        elif source.suffix.lower() not in {".wav", ".aiff"}:
+            estimated_file_bytes = max(estimated_file_bytes, source_bytes * outputs * 12)
+        estimated += estimated_file_bytes
         normalized.append({"path": source.relative_to(file_manager.user_root(user)).as_posix(), "model": model,
-                           "estimated_bytes": source.stat().st_size * outputs})
+                           "estimated_bytes": estimated_file_bytes})
     storage = _storage_info(user)
     hard_limit = None
     if not storage["unlimited"]:
@@ -818,9 +849,34 @@ def get_settings():
     result = {"user": _public_user(user), "can_manage": is_verified_admin(user)}
     if result["can_manage"]:
         result["config"] = settings.get_config()
-        result["users"] = [{**_public_user(u), "storage": _storage_info(u)} for u in load_users()]
+        result["model_properties"] = settings.get_model_properties()["models"]
         result["feedback"] = _read_json(FEEDBACK_PATH, [])
     return jsonify(result)
+
+
+user_management.register_routes(app, {
+    "require_user": require_user,
+    "require_admin": require_admin,
+    "current_user": current_user,
+    "is_verified_admin": is_verified_admin,
+    "public_user": _public_user,
+    "storage_info": _storage_info,
+    "load_users": load_users,
+    "save_users": save_users,
+    "new_user": _new_user,
+    "users_lock": USERS_LOCK,
+    "temp_lock": TEMP_LOCK,
+    "temp_uuid_path": TEMP_UUID_PATH,
+    "read_json": _read_json,
+    "write_json": _write_json,
+    "file_worker": file_worker,
+    "file_manager": file_manager,
+    "active_lock": ACTIVE_LOCK,
+    "active_sockets": ACTIVE_SOCKETS,
+    "socketio": socketio,
+    "logger": logger,
+    "public_dir": PUBLIC_DIR,
+})
 
 
 @app.post("/api/admin/config")
@@ -835,82 +891,15 @@ def update_settings():
         return jsonify(error=str(exc)), 400
 
 
-@app.post("/api/admin/users")
+@app.post("/api/admin/model-properties")
 @require_admin
-def add_user():
+def update_model_properties():
     data = request.get_json(silent=True) or {}
     try:
-        user = _new_user(data.get("email", ""), data.get("username", ""), data.get("password", ""),
-                         data.get("status", "user"), data.get("storage_capacity_gb"))
-        return jsonify(user=_public_user(user)), 201
+        properties = settings.update_model_properties(data)
+        return jsonify(model_properties=properties["models"])
     except (ValueError, TypeError) as exc:
         return jsonify(error=str(exc)), 400
-
-
-@app.patch("/api/admin/users/<path:email>")
-@require_admin
-def update_user(email):
-    data = request.get_json(silent=True) or {}
-    users = load_users()
-    user = next((u for u in users if u["email"].casefold() == email.casefold()), None)
-    if not user:
-        return jsonify(error="User not found."), 404
-    if "status" in data:
-        if data["status"] not in {"admin", "user"}:
-            return jsonify(error="Status must be admin or user."), 400
-        if user["status"] == "admin" and data["status"] == "user" and sum(u["status"] == "admin" for u in users) <= 1:
-            return jsonify(error="At least one administrator account must remain."), 409
-        user["status"] = data["status"]
-    if "storage_capacity_gb" in data:
-        try:
-            capacity = float(data["storage_capacity_gb"])
-            if not math.isfinite(capacity) or capacity < 0:
-                raise ValueError
-            user["storage_capacity_gb"] = capacity
-        except (ValueError, TypeError):
-            return jsonify(error="Storage capacity must be zero or greater."), 400
-    if data.get("password"):
-        if len(str(data["password"])) < 8:
-            return jsonify(error="Password must be at least 8 characters long."), 400
-        user["password_hash"] = generate_password_hash(str(data["password"]))
-    save_users(users)
-    if "status" in data:
-        with TEMP_LOCK:
-            records = _read_json(TEMP_UUID_PATH, {})
-            for token in [key for key, value in records.items() if value.get("email", "").casefold() == user["email"].casefold()]:
-                records.pop(token, None)
-            _write_json(TEMP_UUID_PATH, records)
-    return jsonify(user=_public_user(user))
-
-
-@app.delete("/api/admin/users/<path:email>")
-@require_admin
-def delete_user(email):
-    users = load_users()
-    target = next((u for u in users if u["email"].casefold() == email.casefold()), None)
-    if not target:
-        return jsonify(error="User not found."), 404
-    if target["status"] == "admin" and sum(u["status"] == "admin" for u in users) <= 1:
-        return jsonify(error="Create another administrator before deleting or demoting this account."), 409
-    if file_worker.has_active_jobs(target["email"]):
-        return jsonify(error="This account has queued or running separation jobs. Try deleting it after they finish."), 409
-    users = [u for u in users if u["email"].casefold() != email.casefold()]
-    save_users(users)
-    shutil.rmtree(file_manager.WORKSPACE_DIR / target["folder_name"], ignore_errors=True)
-    shutil.rmtree(file_manager.PROFILE_DIR / target["folder_name"], ignore_errors=True)
-    with TEMP_LOCK:
-        records = _read_json(TEMP_UUID_PATH, {})
-        for token in [key for key, value in records.items() if value.get("email", "").casefold() == target["email"].casefold()]:
-            records.pop(token, None)
-        _write_json(TEMP_UUID_PATH, records)
-    with ACTIVE_LOCK:
-        sessions = [sid for sid, item in ACTIVE_SOCKETS.items() if item["email"] == target["email"].casefold()]
-    for sid in sessions:
-        try:
-            socketio.server.disconnect(sid, namespace="/")
-        except Exception:
-            logger.info("Could not close deleted user's socket %s", sid)
-    return jsonify(ok=True)
 
 
 @app.get("/api/admin/system")

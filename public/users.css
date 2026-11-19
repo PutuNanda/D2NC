@@ -1,0 +1,27 @@
+.users-page .users-create-card,
+.users-page .users-list-card{margin-top:14px}
+.users-page .users-create-action .button{width:100%}
+.user-table-head,
+.admin-user-row{display:grid;grid-template-columns:minmax(170px,1.35fr) minmax(105px,.65fr) minmax(170px,1fr) minmax(170px,1fr) minmax(145px,.8fr);align-items:center;gap:12px}
+.user-table-head{padding:0 13px 10px;color:var(--muted);font-size:.75rem;border-bottom:1px solid var(--line)}
+.users-list{display:grid;gap:8px;padding-top:8px}
+.admin-user-row{padding:12px;border:1px solid var(--line);border-radius:10px;background:#111620}
+.admin-user-identity{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
+.admin-user-identity small{font-size:.76rem}
+.user-edit-field{display:grid;gap:6px;min-width:0;color:#b9c1cf;font-size:.76rem}
+.user-edit-field input,.user-edit-field select{width:100%;padding:9px 10px;font-size:.8rem}
+.storage-summary{font-size:.7rem;line-height:1.35}
+.user-row-actions{display:flex;justify-content:flex-end;gap:7px}
+.user-row-actions .button{padding:8px 10px;font-size:.78rem}
+.danger-outline{color:#ffb1b3;border-color:#59323a}
+.danger-outline:hover,.danger-button:hover{background:#542b34}
+.danger-button{background:#9c4652}
+.mobile-field-label{display:none}
+.users-empty{padding:12px}
+.user-dialog{width:min(440px,calc(100% - 28px));padding:0;border:1px solid var(--line);border-radius:15px;background:#171d29;color:var(--text);box-shadow:0 24px 80px #0009}
+.user-dialog::backdrop{background:#05070dbb;backdrop-filter:blur(3px)}
+.user-dialog-card{padding:24px}
+.user-dialog-card h2{margin:0 0 8px}
+.user-dialog-card .action-row{justify-content:flex-end}
+@media(max-width:1050px){.user-table-head{display:none}.admin-user-row{grid-template-columns:minmax(180px,1fr) minmax(130px,.7fr);align-items:start}.admin-user-identity{grid-column:1/-1}.mobile-field-label{display:block}.user-row-actions{justify-content:flex-start;align-self:end}}
+@media(max-width:560px){.admin-user-row{grid-template-columns:1fr}.admin-user-identity{grid-column:auto}.user-row-actions .button{flex:1}}

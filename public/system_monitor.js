@@ -115,7 +115,10 @@ async function requestJSON(url, options = {}) {
   return data;
 }
 
-requestJSON("/api/me").then((data) => { $("#username").textContent = data.user.username; }).catch(() => {});
+requestJSON("/api/me").then((data) => {
+  $("#username").textContent = data.user.username;
+  $("#users-link").classList.toggle("hidden", !data.config);
+}).catch(() => {});
 try {
   const socket = io({ transports: ["websocket"] });
   socket.on("connect", () => socket.emit("monitor:subscribe"));

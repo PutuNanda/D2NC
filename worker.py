@@ -1,6 +1,7 @@
 """Global FIFO audio separation queue."""
 
 import os
+import errno
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +27,7 @@ class WorkerManager:
         self.jobs = {}
         self.running = 0
         self.reserved = {}
+        self.disk_reserved = 0
         self.processes = {}
         self.cancel_requested = set()
         self.lock = threading.Condition()
@@ -99,6 +101,7 @@ class WorkerManager:
             job = self.jobs[job_id]
         root = file_manager.WORKSPACE_DIR / job["folder_name"]
         moved_outputs = []
+        disk_reservation = 0
         try:
             source = file_manager.safe_path({"folder_name": job["folder_name"]}, job["input"])
             workstation = file_manager.safe_path({"folder_name": job["folder_name"]}, "workstation")
@@ -116,15 +119,43 @@ class WorkerManager:
                 env["CUDA_VISIBLE_DEVICES"] = ""
             env["PYTHONUNBUFFERED"] = "1"
             self._update(job_id, message=f"Preparing {model_file} on {device}. Large models can take longer.")
-            with tempfile.TemporaryDirectory(prefix=f"d2nc-separation-{job_id[:8]}-") as temporary_output:
+            staging_root = file_manager.WORKSPACE_DIR / ".d2nc-temp"
+            staging_root.mkdir(parents=True, exist_ok=True)
+            required_bytes = max(0, int(job.get("estimated_bytes", 0)))
+            with self.lock:
+                free_bytes = shutil.disk_usage(staging_root).free
+                if free_bytes - self.disk_reserved < required_bytes:
+                    raise RuntimeError(
+                        "Not enough free space on the workspace disk for the estimated WAV stems. "
+                        "Free server disk space and try again."
+                    )
+                self.disk_reserved += required_bytes
+                disk_reservation = required_bytes
+            with tempfile.TemporaryDirectory(prefix=f"d2nc-separation-{job_id[:8]}-", dir=staging_root) as temporary_output:
+                env["TMPDIR"] = temporary_output
+                env["TMP"] = temporary_output
+                env["TEMP"] = temporary_output
+                profile = settings.get_model_properties()["models"][model_file]
                 args = [executable, "--model_filename", model_file, "--output_dir", temporary_output,
-                        "--output_format", "wav", "--model_file_dir", str(model_path.parent)]
+                        "--output_format", profile["output_format"],
+                        "--model_file_dir", str(model_path.parent),
+                        "--sample_rate", str(profile["sample_rate"]),
+                        "--normalization", str(profile["normalization"])]
+                if profile["invert_spect"]:
+                    args.append("--invert_spect")
                 if model_file == "htdemucs_6s.yaml":
-                    args.extend(["--demucs_overlap", "0.999"])
+                    args.extend(["--demucs_overlap", str(profile["demucs_overlap"]),
+                                 "--demucs_shifts", str(profile["demucs_shifts"])])
+                    if profile["demucs_segment_size"] != "Default":
+                        args.extend(["--demucs_segment_size", profile["demucs_segment_size"]])
                 else:
-                    args.extend(["--mdxc_overlap", "50"])
+                    args.extend(["--mdxc_overlap", str(profile["mdxc_overlap"]),
+                                 "--mdxc_batch_size", str(profile["mdxc_batch_size"])])
+                    if profile["mdxc_override_model_segment_size"]:
+                        args.extend(["--mdxc_segment_size", str(profile["mdxc_segment_size"]),
+                                     "--mdxc_override_model_segment_size"])
                 args.append(str(source))
-                with tempfile.TemporaryFile(mode="w+b") as process_log:
+                with tempfile.TemporaryFile(mode="w+b", dir=temporary_output) as process_log:
                     self._raise_if_cancelled(job_id)
                     process = subprocess.Popen(args, stdout=process_log, stderr=subprocess.STDOUT, env=env)
                     with self.lock:
@@ -137,6 +168,8 @@ class WorkerManager:
                             pass
                     started = time.monotonic()
                     last_update = -30
+                    last_space_check = -5
+                    observed_staged_bytes = 0
                     while process.poll() is None:
                         if self._is_cancel_requested(job_id):
                             try:
@@ -150,6 +183,15 @@ class WorkerManager:
                                 process.wait()
                             raise JobCancelled()
                         elapsed = int(time.monotonic() - started)
+                        if elapsed - last_space_check >= 5:
+                            staged_bytes = self._directory_size(Path(temporary_output))
+                            growth = max(0, staged_bytes - observed_staged_bytes)
+                            if growth:
+                                with self.lock:
+                                    self.disk_reserved = max(0, self.disk_reserved - growth)
+                                    disk_reservation = max(0, disk_reservation - growth)
+                            observed_staged_bytes = max(observed_staged_bytes, staged_bytes)
+                            last_space_check = elapsed
                         if elapsed - last_update >= 30:
                             self._update(
                                 job_id,
@@ -201,7 +243,13 @@ class WorkerManager:
                 self._cleanup_outputs(job, moved_outputs)
                 self._update(job_id, status="cancelled", message="Separation cancelled.", error=None)
             else:
-                self._update(job_id, status="failed", message="Audio separation failed.", error=str(exc))
+                detail = str(exc)
+                no_space = (isinstance(exc, OSError) and exc.errno == errno.ENOSPC) or any(
+                    marker in detail.casefold() for marker in ("no space left on device", "errno 28")
+                )
+                if no_space:
+                    detail = "The workspace disk ran out of space while writing audio stems. Free server disk space and try again."
+                self._update(job_id, status="failed", message="Audio separation failed.", error=detail)
         finally:
             with self.lock:
                 self.processes.pop(job_id, None)
@@ -209,6 +257,7 @@ class WorkerManager:
                 self.running = max(0, self.running - 1)
                 folder = job["folder_name"]
                 self.reserved[folder] = max(0, self.reserved.get(folder, 0) - job.get("estimated_bytes", 0))
+                self.disk_reserved = max(0, self.disk_reserved - disk_reservation)
                 self.lock.notify_all()
                 pending = [dict(self.jobs[item]) for item in self.pending]
             for queued in pending:
@@ -239,6 +288,20 @@ class WorkerManager:
         length = log_file.tell()
         log_file.seek(max(0, length - limit * 2))
         return log_file.read().decode("utf-8", errors="replace")[-limit:].strip()
+
+    @staticmethod
+    def _directory_size(folder):
+        total = 0
+        try:
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    try:
+                        total += path.stat().st_size
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return total
 
     @staticmethod
     def _output_target(workstation, filename, job_id, reserved_names):

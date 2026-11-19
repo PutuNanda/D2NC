@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Users · D2NC Studios</title>
+  <link rel="stylesheet" href="/public/style.css">
+  <link rel="stylesheet" href="/public/compact.css">
+  <link rel="stylesheet" href="/public/users.css">
+  <link rel="stylesheet" href="/public/navigation.css">
+</head>
+<body class="users-page compact-workspace-page">
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar" inert aria-hidden="true">
+      <div class="brand"><span class="brand-mark">D</span><span>D2NC Studios</span></div>
+      <nav>
+        <a class="nav-link" href="/">Overview</a>
+        <a class="nav-link" href="/file-manager">File manager</a>
+        <a class="nav-link" href="/settings">Settings</a>
+        <a id="users-link" class="nav-link active" href="/users">Users</a>
+        <a id="monitor-link" class="nav-link hidden" href="/system-monitor">System monitoring</a>
+        <a class="nav-link" href="/account">Account</a>
+      </nav>
+      <div class="sidebar-bottom"><button id="logout" class="text-button">Sign out</button></div>
+    </aside>
+    <main class="main-area">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-button">&#9776;</button>
+        <div class="topbar-spacer"></div>
+        <button id="account-link" class="account-chip"><img src="/api/account/profile" alt=""><span id="username">Account</span></button>
+      </header>
+      <div class="content">
+        <section class="welcome-row"><div><p class="eyebrow">ADMINISTRATION</p><h1>Users</h1><p class="muted">Add accounts and manage access, storage, and passwords.</p></div></section>
+        <section class="card users-create-card">
+          <div class="section-heading"><div><p class="eyebrow">NEW ACCOUNT</p><h2>Add user</h2></div></div>
+          <form id="add-user-form" class="form-grid">
+            <div class="field"><label for="new-email">Email</label><input id="new-email" type="email" required></div>
+            <div class="field"><label for="new-username">Username</label><input id="new-username" required pattern="[A-Za-z0-9_ ]{1,40}"></div>
+            <div class="field"><label for="new-password">Temporary password</label><input id="new-password" type="password" minlength="8" required></div>
+            <div class="field"><label for="new-role">Role</label><select id="new-role"><option value="user">User</option><option value="admin">Admin</option></select></div>
+            <div class="field"><label for="new-capacity">Storage capacity (GB, 0 = unlimited)</label><input id="new-capacity" type="number" min="0" step="0.1"></div>
+            <div class="field users-create-action"><label>&nbsp;</label><button class="button">Create user</button></div>
+          </form>
+          <p id="user-result" class="inline-message" aria-live="polite"></p>
+        </section>
+        <section class="card users-list-card">
+          <div class="section-heading"><div><p class="eyebrow">ACCESS CONTROL</p><h2>Workspace users</h2></div><span id="user-count" class="muted">Loading…</span></div>
+          <div class="user-table-head" aria-hidden="true"><span>User</span><span>Role</span><span>Storage limit</span><span>Reset password</span><span>Actions</span></div>
+          <div id="users-list" class="users-list" aria-live="polite"></div>
+          <p id="users-message" class="inline-message"></p>
+        </section>
+      </div>
+    </main>
+  </div>
+  <dialog id="delete-user-dialog" class="user-dialog">
+    <form method="dialog" class="user-dialog-card">
+      <p class="eyebrow">REMOVE ACCESS</p>
+      <h2>Delete this user?</h2>
+      <p id="delete-user-copy" class="muted"></p>
+      <div class="action-row"><button id="cancel-delete" class="button button-subtle" value="cancel">Cancel</button><button id="confirm-delete" class="button danger-button" value="confirm">Delete user</button></div>
+    </form>
+  </dialog>
+  <script src="/public/users.js" defer></script>
+</body>
+</html>

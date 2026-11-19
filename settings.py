@@ -2,18 +2,54 @@
 
 import os
 import math
+import json
+import threading
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_DIR = Path(os.environ.get("MODEL_FILE_DIR", str(BASE_DIR / "models"))).expanduser().resolve()
 CREDENTIALS_DIR = BASE_DIR / "credentials"
 ENV_PATH = CREDENTIALS_DIR / ".env"
+MODEL_PROPERTIES_PATH = CREDENTIALS_DIR / "model_properties.json"
+MODEL_PROPERTIES_LOCK = threading.RLock()
 
 DEFAULTS = {
     "NEW_USER_STORAGE_GB": "10",
     "SAFETY_MARGIN_GB": "1",
     "MAX_AI_RUNNING": "4",
     "COMPUTE_DEVICE": "Auto",
+}
+
+MODEL_PROPERTIES_DEFAULTS = {
+    "htdemucs_6s.yaml": {
+        "output_format": "WAV",
+        "sample_rate": 48000,
+        "normalization": 0.9,
+        "invert_spect": False,
+        "demucs_overlap": 0.25,
+        "demucs_shifts": 1,
+        "demucs_segment_size": "Default",
+    },
+    "MDX23C-8KFFT-InstVoc_HQ.ckpt": {
+        "output_format": "WAV",
+        "sample_rate": 48000,
+        "normalization": 0.9,
+        "invert_spect": True,
+        "mdxc_overlap": 2,
+        "mdxc_segment_size": 256,
+        "mdxc_batch_size": 1,
+        "mdxc_override_model_segment_size": True,
+    },
+    "melband_roformer_inst_v2.ckpt": {
+        "output_format": "WAV",
+        "sample_rate": 48000,
+        "normalization": 0.9,
+        "invert_spect": True,
+        "mdxc_overlap": 2,
+        "mdxc_segment_size": 256,
+        "mdxc_batch_size": 1,
+        "mdxc_override_model_segment_size": False,
+    },
 }
 
 
@@ -110,3 +146,135 @@ def update_config(data):
         if env_key in values:
             os.environ[env_key] = values[env_key]
     return get_config()
+
+
+def _write_model_properties_file(value):
+    CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = MODEL_PROPERTIES_PATH.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(MODEL_PROPERTIES_PATH)
+    try:
+        MODEL_PROPERTIES_PATH.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _normalize_model_properties(data):
+    if not isinstance(data, dict):
+        raise ValueError("Model properties must be a JSON object.")
+    profiles = data.get("models")
+    if not isinstance(profiles, dict):
+        raise ValueError("Model properties must include a models object.")
+    unknown_models = set(profiles) - set(MODEL_PROPERTIES_DEFAULTS)
+    if unknown_models:
+        raise ValueError("Model properties contain an unsupported model.")
+
+    normalized = {}
+    for filename, defaults in MODEL_PROPERTIES_DEFAULTS.items():
+        supplied = profiles.get(filename, {})
+        if not isinstance(supplied, dict):
+            raise ValueError(f"Settings for {filename} must be an object.")
+        unknown_fields = set(supplied) - set(defaults)
+        if unknown_fields:
+            raise ValueError(f"Settings for {filename} contain an unsupported option.")
+        profile = {**defaults, **supplied}
+
+        output_format = str(profile["output_format"]).upper()
+        if output_format not in {"WAV", "FLAC", "MP3"}:
+            raise ValueError("Output format must be WAV, FLAC, or MP3.")
+        profile["output_format"] = output_format
+
+        sample_rate = profile["sample_rate"]
+        if isinstance(sample_rate, bool) or sample_rate not in {44100, 48000}:
+            raise ValueError("Sample rate must be 44100 or 48000 Hz.")
+        profile["sample_rate"] = int(sample_rate)
+
+        try:
+            normalization = float(profile["normalization"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Normalization must be a number from 0 to 1.") from exc
+        if not math.isfinite(normalization) or not 0 <= normalization <= 1:
+            raise ValueError("Normalization must be a number from 0 to 1.")
+        profile["normalization"] = normalization
+
+        if not isinstance(profile["invert_spect"], bool):
+            raise ValueError("Invert spectrogram must be true or false.")
+
+        if filename == "htdemucs_6s.yaml":
+            try:
+                overlap = float(profile["demucs_overlap"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Demucs overlap must be from 0.001 to 0.999.") from exc
+            if not math.isfinite(overlap) or not 0.001 <= overlap <= 0.999:
+                raise ValueError("Demucs overlap must be from 0.001 to 0.999.")
+            profile["demucs_overlap"] = overlap
+            shifts = profile["demucs_shifts"]
+            if isinstance(shifts, bool) or not isinstance(shifts, int) or not 0 <= shifts <= 10:
+                raise ValueError("Demucs shifts must be an integer from 0 to 10.")
+            segment_size = profile["demucs_segment_size"]
+            valid_segments = {"Default", "1", *(str(size) for size in range(5, 101, 5))}
+            if str(segment_size) not in valid_segments:
+                raise ValueError("Demucs segment size must be Default or one of the supported values from 1 to 100.")
+            profile["demucs_segment_size"] = str(segment_size)
+        else:
+            overlap = profile["mdxc_overlap"]
+            if isinstance(overlap, bool) or not isinstance(overlap, int) or not 2 <= overlap <= 50:
+                raise ValueError("MDXC overlap must be an integer from 2 to 50.")
+            segment_size = profile["mdxc_segment_size"]
+            if isinstance(segment_size, bool) or segment_size not in {256, 512, 1024}:
+                raise ValueError("MDXC segment size must be 256, 512, or 1024.")
+            batch_size = profile["mdxc_batch_size"]
+            maximum_batch = 8 if filename == "MDX23C-8KFFT-InstVoc_HQ.ckpt" else 4
+            if isinstance(batch_size, bool) or not isinstance(batch_size, int) or not 1 <= batch_size <= maximum_batch:
+                raise ValueError(f"Batch size must be an integer from 1 to {maximum_batch}.")
+            if not isinstance(profile["mdxc_override_model_segment_size"], bool):
+                raise ValueError("Override model segment size must be true or false.")
+
+        normalized[filename] = profile
+    return {"version": 2, "models": normalized}
+
+
+def ensure_model_properties_file():
+    with MODEL_PROPERTIES_LOCK:
+        if not MODEL_PROPERTIES_PATH.is_file():
+            _write_model_properties_file({"version": 2, "models": MODEL_PROPERTIES_DEFAULTS})
+            return
+        try:
+            saved = json.loads(MODEL_PROPERTIES_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(saved, dict):
+            return
+        try:
+            if int(saved.get("version", 1)) >= 2:
+                return
+        except (TypeError, ValueError):
+            return
+        profiles = saved.get("models", {})
+        if not isinstance(profiles, dict):
+            return
+        migrated = {}
+        for filename, defaults in MODEL_PROPERTIES_DEFAULTS.items():
+            profile = dict(profiles.get(filename, {})) if isinstance(profiles.get(filename, {}), dict) else {}
+            if profile.get("output_format", "FLAC") == "FLAC" and profile.get("sample_rate", 44100) == 44100:
+                profile["output_format"] = "WAV"
+                profile["sample_rate"] = 48000
+            migrated[filename] = {**defaults, **profile}
+        _write_model_properties_file({"version": 2, "models": migrated})
+
+
+def get_model_properties():
+    with MODEL_PROPERTIES_LOCK:
+        ensure_model_properties_file()
+        try:
+            data = json.loads(MODEL_PROPERTIES_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("credentials/model_properties.json is unreadable or invalid JSON.") from exc
+        return _normalize_model_properties(data)
+
+
+def update_model_properties(data):
+    with MODEL_PROPERTIES_LOCK:
+        normalized = _normalize_model_properties(data)
+        _write_model_properties_file(normalized)
+        return normalized

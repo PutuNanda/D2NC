@@ -391,7 +391,8 @@ $("#logout").onclick = async () => { try { await requestJSON("/api/logout", { me
 requestJSON("/api/me").then((data) => {
   $("#username").textContent = data.user.username;
   $("#storage-short").textContent = data.storage.unlimited ? `${formatBytes(data.storage.used_bytes)} used` : `${formatBytes(data.storage.used_bytes)} / ${data.storage.capacity_gb} GB`;
-  $("#monitor-link").classList.toggle("hidden", data.user.status !== "admin");
+  $("#monitor-link").classList.toggle("hidden", !data.config);
+  $("#users-link").classList.toggle("hidden", !data.config);
 }).catch(() => {});
 try { io({ transports: ["websocket"] }); } catch { /* active user presence is unavailable without Socket.IO */ }
 openFolder("");
