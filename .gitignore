@@ -3,6 +3,8 @@ workspace/
 models/
 feedback/*.json
 chat/*.json
+chat/media/
+chat/stickers/
 .local/
 .pip-tmp/
 __pycache__/

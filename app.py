@@ -47,8 +47,53 @@ TEMP_UUID_PATH = CREDENTIALS_DIR / "temporary_uuid.json"
 LEGACY_FEEDBACK_PATH = CREDENTIALS_DIR / "feedback.json"
 FEEDBACK_PATH = FEEDBACK_DIR / "feedback.json"
 CHAT_PATH = CHAT_DIR / "messages.json"
+CHAT_MEDIA_DIR = CHAT_DIR / "media"
+CHAT_STICKERS_DIR = CHAT_DIR / "stickers"
+CHAT_STICKERS_PATH = CHAT_DIR / "stickers.json"
 MODEL_DIR = settings.MODEL_DIR
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"}
+CHAT_IMAGE_EXTENSIONS = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+CHAT_VIDEO_EXTENSIONS = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".m4v": "video/x-m4v",
+    ".ogv": "video/ogg",
+}
+CHAT_AUDIO_EXTENSIONS = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/opus",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".webm": "audio/webm",
+}
+CHAT_BUILTIN_STICKERS = {
+    "fire": "Fire",
+    "studio": "Studio Mix",
+    "headphones": "Headphones",
+    "gg": "GG",
+    "laugh": "Haha",
+    "love": "Love",
+    "thumbsup": "Nice",
+    "cool": "Cool",
+    "wow": "Mind Blown",
+    "coffee": "Coffee",
+    "party": "Party",
+    "wave": "Hello",
+    "rocket": "Rocket",
+    "hundred": "100%",
+    "music": "Vibes",
+    "sleepy": "Sleepy",
+}
 FALLBACK_MODELS = ai_runtime.MODEL_CATALOG
 UPLOAD_LOCK = threading.RLock()
 
@@ -56,6 +101,8 @@ CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
 PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
 FEEDBACK_DIR.mkdir(parents=True, exist_ok=True)
 CHAT_DIR.mkdir(parents=True, exist_ok=True)
+CHAT_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+CHAT_STICKERS_DIR.mkdir(parents=True, exist_ok=True)
 file_manager.WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 env_values = settings.ensure_env_file()
@@ -939,6 +986,131 @@ def _load_chat_messages():
         return normalized
 
 
+def _load_chat_stickers():
+    with CHAT_LOCK:
+        CHAT_STICKERS_DIR.mkdir(parents=True, exist_ok=True)
+        raw = _read_json(CHAT_STICKERS_PATH, [])
+        entries = raw if isinstance(raw, list) else []
+        valid = []
+        changed = False
+        for entry in entries:
+            if not isinstance(entry, dict):
+                changed = True
+                continue
+            filename = str(entry.get("filename") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]{2,5}", filename) or not (CHAT_STICKERS_DIR / filename).is_file():
+                changed = True
+                continue
+            valid.append(entry)
+        if changed:
+            _write_json(CHAT_STICKERS_PATH, valid)
+        return valid
+
+
+def _public_chat_sticker(entry):
+    filename = str(entry.get("filename") or "")
+    return {
+        "id": str(entry.get("id") or ""),
+        "label": str(entry.get("label") or "Sticker"),
+        "url": f"/api/chat/stickers/file/{filename}",
+        "owner_avatar_id": str(entry.get("owner_avatar_id") or ""),
+        "created_at": str(entry.get("created_at") or ""),
+    }
+
+
+def _chat_file_size(upload):
+    upload.stream.seek(0, os.SEEK_END)
+    size = upload.stream.tell()
+    upload.stream.seek(0)
+    return size
+
+
+def _is_valid_chat_media(upload, kind, extension):
+    upload.stream.seek(0)
+    head = upload.stream.read(32)
+    upload.stream.seek(0)
+    if kind == "image":
+        if extension == ".png":
+            return head.startswith(b"\x89PNG\r\n\x1a\n")
+        if extension in {".jpg", ".jpeg"}:
+            return head.startswith(b"\xff\xd8\xff")
+        if extension == ".gif":
+            return head.startswith((b"GIF87a", b"GIF89a"))
+        if extension == ".webp":
+            return head.startswith(b"RIFF") and head[8:12] == b"WEBP"
+        return False
+    if kind == "video":
+        if extension in {".mp4", ".mov", ".m4v"}:
+            return len(head) >= 12 and head[4:8] == b"ftyp"
+        if extension == ".webm":
+            return head.startswith(b"\x1a\x45\xdf\xa3")
+        if extension == ".ogv":
+            return head.startswith(b"OggS")
+        return False
+    if kind == "audio":
+        if extension in {".webm"}:
+            return head.startswith(b"\x1a\x45\xdf\xa3")
+        if extension in {".opus", ".ogg"}:
+            return head.startswith(b"OggS")
+        return _is_supported_audio_upload(upload, extension)
+    return False
+
+
+def _save_chat_attachment(upload):
+    original = Path(str(upload.filename or "")).name
+    safe_name = secure_filename(original) or "attachment"
+    extension = Path(safe_name).suffix.lower()
+    if extension in CHAT_IMAGE_EXTENSIONS:
+        kind, mime, max_bytes = "image", CHAT_IMAGE_EXTENSIONS[extension], 25 * 1024 * 1024
+    elif extension == ".webm" and (upload.mimetype or "").lower().startswith("audio/"):
+        kind, mime, max_bytes = "audio", CHAT_AUDIO_EXTENSIONS[extension], 50 * 1024 * 1024
+    elif extension in CHAT_VIDEO_EXTENSIONS:
+        kind, mime, max_bytes = "video", CHAT_VIDEO_EXTENSIONS[extension], 100 * 1024 * 1024
+    elif extension in CHAT_AUDIO_EXTENSIONS:
+        kind, mime, max_bytes = "audio", CHAT_AUDIO_EXTENSIONS[extension], 50 * 1024 * 1024
+    else:
+        raise ValueError("Unsupported file type. Supported: PNG, JPG, WEBP, GIF, MP4, WEBM, MOV, MP3, WAV, OGG, M4A, FLAC, AAC.")
+
+    size = _chat_file_size(upload)
+    if size <= 0:
+        raise ValueError(f"'{original or safe_name}' is empty.")
+    if size > max_bytes:
+        limit_mb = max_bytes // (1024 * 1024)
+        raise ValueError(f"'{original or safe_name}' exceeds the {limit_mb} MB limit for {kind} files.")
+    if not _is_valid_chat_media(upload, kind, extension):
+        raise ValueError(f"'{original or safe_name}' is not a valid {kind} file.")
+
+    CHAT_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid.uuid4().hex}{extension}"
+    target = CHAT_MEDIA_DIR / stored_name
+    upload.stream.seek(0)
+    upload.save(target)
+    return {
+        "kind": kind,
+        "name": original[:140] or safe_name,
+        "filename": stored_name,
+        "mime": mime,
+        "size": target.stat().st_size,
+    }
+
+
+def _reply_summary_for(target):
+    snippet = str(target.get("message") or "").replace("\r\n", "\n").replace("\n", " ").strip()
+    if snippet:
+        return snippet[:177] + "..." if len(snippet) > 180 else snippet
+    sticker = target.get("sticker")
+    if isinstance(sticker, dict) and sticker.get("id"):
+        return f"[Sticker] {sticker.get('label') or 'Sticker'}"
+    attachments = target.get("attachments") or []
+    if attachments:
+        first = attachments[0]
+        kind = str(first.get("kind") or "media").capitalize()
+        name = str(first.get("name") or "")
+        extra = f" (+{len(attachments) - 1})" if len(attachments) > 1 else ""
+        return f"[{kind}] {name}{extra}".strip()
+    return "Message"
+
+
 def _public_chat_message(entry):
     avatar_id = str(entry.get("avatar_id") or "")
     reply_to = entry.get("reply_to")
@@ -949,6 +1121,40 @@ def _public_chat_message(entry):
             "username": str(reply_to.get("username") or "Unknown"),
             "message": str(reply_to.get("message") or ""),
         }
+    public_attachments = []
+    for att in entry.get("attachments") or []:
+        if not isinstance(att, dict):
+            continue
+        fname = str(att.get("filename") or "")
+        if not re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]{2,5}", fname):
+            continue
+        public_attachments.append({
+            "kind": str(att.get("kind") or "file"),
+            "name": str(att.get("name") or fname),
+            "url": f"/api/chat/media/{fname}",
+            "mime": str(att.get("mime") or "application/octet-stream"),
+            "size": int(att.get("size") or 0),
+        })
+    sticker = entry.get("sticker")
+    public_sticker = None
+    if isinstance(sticker, dict) and sticker.get("id"):
+        stype = str(sticker.get("type") or "builtin")
+        if stype == "custom":
+            sfname = str(sticker.get("filename") or "")
+            if re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]{2,5}", sfname):
+                public_sticker = {
+                    "type": "custom",
+                    "id": str(sticker.get("id")),
+                    "label": str(sticker.get("label") or "Sticker"),
+                    "url": f"/api/chat/stickers/file/{sfname}",
+                }
+        elif str(sticker.get("id")) in CHAT_BUILTIN_STICKERS:
+            sid = str(sticker.get("id"))
+            public_sticker = {
+                "type": "builtin",
+                "id": sid,
+                "label": CHAT_BUILTIN_STICKERS[sid],
+            }
     return {
         "id": str(entry.get("id") or ""),
         "username": str(entry.get("username") or "User"),
@@ -956,6 +1162,8 @@ def _public_chat_message(entry):
         "avatar_id": avatar_id,
         "avatar_url": f"/api/chat/avatar/{avatar_id}" if avatar_id else "/public/default-avatar.svg",
         "message": str(entry.get("message") or ""),
+        "attachments": public_attachments,
+        "sticker": public_sticker,
         "created_at": str(entry.get("created_at") or ""),
         "reply_to": public_reply,
     }
@@ -974,17 +1182,147 @@ def get_chat_avatar(folder_id):
     return response
 
 
+@app.get("/api/chat/media/<filename>")
+@require_user
+def get_chat_media(filename):
+    if not re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]{2,5}", filename):
+        abort(404)
+    path = CHAT_MEDIA_DIR / filename
+    if not path.is_file():
+        abort(404)
+    ext = path.suffix.lower()
+    mime = CHAT_IMAGE_EXTENSIONS.get(ext) or CHAT_VIDEO_EXTENSIONS.get(ext) or CHAT_AUDIO_EXTENSIONS.get(ext)
+    if not mime:
+        abort(404)
+    response = send_file(path, mimetype=mime, conditional=True)
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    return response
+
+
+@app.get("/api/chat/stickers/file/<filename>")
+@require_user
+def get_chat_sticker_file(filename):
+    if not re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]{2,5}", filename):
+        abort(404)
+    path = CHAT_STICKERS_DIR / filename
+    if not path.is_file():
+        abort(404)
+    mime = CHAT_IMAGE_EXTENSIONS.get(path.suffix.lower())
+    if not mime:
+        abort(404)
+    response = send_file(path, mimetype=mime, conditional=True)
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    return response
+
+
+@app.get("/api/chat/stickers")
+@require_user
+def get_chat_stickers():
+    return jsonify(custom_stickers=[_public_chat_sticker(item) for item in _load_chat_stickers()])
+
+
+@app.post("/api/chat/stickers")
+@require_user
+def upload_chat_sticker():
+    user = current_user()
+    upload = request.files.get("sticker")
+    if not upload or not upload.filename:
+        return jsonify(error="Choose a PNG, WEBP, or GIF image for the sticker."), 400
+    size = _chat_file_size(upload)
+    if size <= 0:
+        return jsonify(error="The selected sticker file is empty."), 400
+    if size > 5 * 1024 * 1024:
+        return jsonify(error="Sticker image must be 5 MB or smaller."), 413
+    raw_name = Path(upload.filename).stem
+    label = str(request.form.get("label") or raw_name or "Sticker").strip()[:40] or "Sticker"
+    ext = Path(secure_filename(upload.filename) or "").suffix.lower()
+    if ext not in {".png", ".webp", ".gif", ".jpg", ".jpeg"}:
+        return jsonify(error="Stickers must be PNG, WEBP, GIF, or JPG images."), 400
+    if not _is_valid_chat_media(upload, "image", ext):
+        return jsonify(error="The selected file is not a valid image."), 400
+
+    CHAT_STICKERS_DIR.mkdir(parents=True, exist_ok=True)
+    sticker_id = uuid.uuid4().hex
+    from io import BytesIO
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    try:
+        upload.stream.seek(0)
+        with Image.open(upload.stream) as source:
+            if source.width * source.height > 25_000_000:
+                return jsonify(error="Sticker dimensions are too large."), 413
+            is_animated = bool(getattr(source, "is_animated", False)) and ext in {".gif", ".webp"}
+            if is_animated:
+                stored_name = f"{sticker_id}{ext}"
+                upload.stream.seek(0)
+                upload.save(CHAT_STICKERS_DIR / stored_name)
+            else:
+                source.load()
+                normalized = ImageOps.exif_transpose(source)
+                normalized.thumbnail((512, 512), Image.Resampling.LANCZOS)
+                mode = "RGBA" if "A" in normalized.getbands() or "transparency" in normalized.info else "RGB"
+                output = BytesIO()
+                normalized.convert(mode).save(output, format="WEBP" if ext == ".webp" else "PNG", optimize=True)
+                stored_name = f"{sticker_id}{'.webp' if ext == '.webp' else '.png'}"
+                (CHAT_STICKERS_DIR / stored_name).write_bytes(output.getvalue())
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return jsonify(error="The selected file is not a supported image."), 400
+
+    entry = {
+        "id": sticker_id,
+        "label": label,
+        "filename": stored_name,
+        "owner_email": user["email"],
+        "owner_avatar_id": user.get("folder_name", ""),
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    with CHAT_LOCK:
+        stickers = _load_chat_stickers()
+        stickers.append(entry)
+        _write_json(CHAT_STICKERS_PATH, stickers)
+        public_list = [_public_chat_sticker(item) for item in stickers]
+    socketio.emit("chat:stickers-updated", {"custom_stickers": public_list})
+    return jsonify(ok=True, sticker=_public_chat_sticker(entry), custom_stickers=public_list), 201
+
+
+@app.delete("/api/chat/stickers/<sticker_id>")
+@require_user
+def delete_chat_sticker(sticker_id):
+    user = current_user()
+    can_manage = is_verified_admin(user)
+    with CHAT_LOCK:
+        stickers = _load_chat_stickers()
+        target = next((item for item in stickers if item.get("id") == sticker_id), None)
+        if not target:
+            return jsonify(error="Sticker not found."), 404
+        is_owner = str(target.get("owner_email") or "").casefold() == user["email"].casefold()
+        if not (is_owner or can_manage):
+            return jsonify(error="You can only delete stickers you uploaded."), 403
+        remaining = [item for item in stickers if item.get("id") != sticker_id]
+        _write_json(CHAT_STICKERS_PATH, remaining)
+        public_list = [_public_chat_sticker(item) for item in remaining]
+    fname = str(target.get("filename") or "")
+    if re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]{2,5}", fname):
+        try:
+            (CHAT_STICKERS_DIR / fname).unlink(missing_ok=True)
+        except OSError:
+            pass
+    socketio.emit("chat:stickers-updated", {"custom_stickers": public_list})
+    return jsonify(ok=True, custom_stickers=public_list)
+
+
 @app.get("/api/chat/messages")
 @require_user
 def get_chat_messages():
     user = current_user()
     can_manage = is_verified_admin(user)
     entries = _load_chat_messages()
+    stickers = _load_chat_stickers()
     return jsonify(
         user=_public_user(user),
         can_manage=can_manage,
         active_users=_active_count(),
         messages=[_public_chat_message(entry) for entry in entries],
+        custom_stickers=[_public_chat_sticker(item) for item in stickers],
     )
 
 
@@ -992,24 +1330,73 @@ def get_chat_messages():
 @require_user
 def post_chat_message():
     user = current_user()
-    data = request.get_json(silent=True) or {}
-    message = str(data.get("message", "")).strip()
-    if not message or len(message) > 2000:
-        return jsonify(error="Message must be between 1 and 2,000 characters."), 400
-    reply_to_id = str(data.get("reply_to_id") or "").strip()
+    is_multipart = (request.content_type or "").startswith("multipart/form-data")
+    if is_multipart:
+        message = str(request.form.get("message", "")).strip()
+        reply_to_id = str(request.form.get("reply_to_id") or "").strip()
+        sticker_type = ""
+        sticker_id = ""
+        uploads = [item for item in request.files.getlist("files") if item and item.filename]
+    else:
+        data = request.get_json(silent=True) or {}
+        message = str(data.get("message", "")).strip()
+        reply_to_id = str(data.get("reply_to_id") or "").strip()
+        sticker_type = str(data.get("sticker_type") or "").strip()
+        sticker_id = str(data.get("sticker_id") or "").strip()
+        uploads = []
+
+    if len(message) > 2000:
+        return jsonify(error="Message must be 2,000 characters or fewer."), 400
+    if len(uploads) > 4:
+        return jsonify(error="You can attach up to 4 media files per message."), 400
+
+    sticker_entry = None
+    if sticker_id:
+        if sticker_type == "custom":
+            custom = next((item for item in _load_chat_stickers() if item.get("id") == sticker_id), None)
+            if not custom:
+                return jsonify(error="That custom sticker could not be found."), 404
+            sticker_entry = {
+                "type": "custom",
+                "id": custom["id"],
+                "label": custom.get("label") or "Sticker",
+                "filename": custom["filename"],
+            }
+        elif sticker_id in CHAT_BUILTIN_STICKERS:
+            sticker_entry = {
+                "type": "builtin",
+                "id": sticker_id,
+                "label": CHAT_BUILTIN_STICKERS[sticker_id],
+            }
+        else:
+            return jsonify(error="Unknown sticker."), 400
+
+    saved_attachments = []
+    if uploads:
+        try:
+            for upload in uploads:
+                saved_attachments.append(_save_chat_attachment(upload))
+        except ValueError as exc:
+            for saved in saved_attachments:
+                try:
+                    (CHAT_MEDIA_DIR / saved["filename"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return jsonify(error=str(exc)), 400
+
+    if not message and not saved_attachments and not sticker_entry:
+        return jsonify(error="Write a message, choose a sticker, or attach media to send."), 400
+
     with CHAT_LOCK:
         entries = _load_chat_messages()
         reply_to = None
         if reply_to_id:
             target = next((item for item in entries if item.get("id") == reply_to_id), None)
             if target:
-                snippet = str(target.get("message") or "").replace("\r\n", "\n").replace("\n", " ").strip()
-                if len(snippet) > 180:
-                    snippet = snippet[:177] + "..."
                 reply_to = {
                     "id": target["id"],
                     "username": str(target.get("username") or "User"),
-                    "message": snippet,
+                    "message": _reply_summary_for(target),
                 }
         entry = {
             "id": uuid.uuid4().hex,
@@ -1018,6 +1405,8 @@ def post_chat_message():
             "role": "admin" if is_verified_admin(user) else "user",
             "avatar_id": user.get("folder_name", ""),
             "message": message,
+            "attachments": saved_attachments,
+            "sticker": sticker_entry,
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "reply_to": reply_to,
         }
@@ -1043,6 +1432,13 @@ def delete_chat_message(message_id):
             return jsonify(error="You can only delete your own messages."), 403
         remaining = [item for item in entries if item.get("id") != message_id]
         _write_json(CHAT_PATH, remaining)
+    for att in target.get("attachments") or []:
+        fname = str(att.get("filename") or "")
+        if re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]{2,5}", fname):
+            try:
+                (CHAT_MEDIA_DIR / fname).unlink(missing_ok=True)
+            except OSError:
+                pass
     socketio.emit("chat:deleted", {"id": message_id})
     return jsonify(ok=True, id=message_id)
 

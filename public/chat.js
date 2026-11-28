@@ -1,21 +1,97 @@
 const $ = (selector) => document.querySelector(selector);
+const chatShell = $("#chat-shell");
+const dropOverlay = $("#chat-drop-overlay");
 const messagesRoot = $("#chat-messages");
 const chatForm = $("#chat-form");
 const chatInput = $("#chat-input");
+const chatFileInput = $("#chat-file-input");
+const attachBtn = $("#attach-btn");
+const stickerBtn = $("#sticker-btn");
 const sendButton = $("#chat-send");
 const errorLine = $("#chat-error");
 const replyBanner = $("#reply-banner");
 const replyAuthor = $("#reply-banner-author");
 const replyText = $("#reply-banner-text");
+const attachmentTray = $("#attachment-tray");
+const uploadProgress = $("#chat-upload-progress");
+const uploadLabel = $("#chat-upload-label");
+const uploadPercent = $("#chat-upload-percent");
+const uploadBar = $("#chat-upload-bar");
 const jumpLatest = $("#jump-latest");
 const connectionBadge = $("#chat-connection");
+const stickerPicker = $("#sticker-picker");
+const stickerGrid = $("#sticker-grid");
+const stickerStatus = $("#sticker-status");
+const tabBuiltin = $("#tab-builtin");
+const tabCustom = $("#tab-custom");
+const uploadStickerBtn = $("#upload-sticker-btn");
+const stickerUploadInput = $("#sticker-upload-input");
+const closeStickerBtn = $("#close-sticker-picker");
+const lightbox = $("#chat-lightbox");
+const lightboxTitle = $("#lightbox-title");
+const lightboxImage = $("#lightbox-image");
+const lightboxDownload = $("#lightbox-download");
+
+const MAX_ATTACHMENTS = 4;
+
+const BUILTIN_STICKERS = [
+  { id: "fire", label: "Fire", icon: "🔥", caption: "FIRE!", bg1: "#ff7b47", bg2: "#d93848" },
+  { id: "studio", label: "Studio Mix", icon: "🎚️", caption: "MIXING", bg1: "#7f85ff", bg2: "#4b55c7" },
+  { id: "headphones", label: "Headphones", icon: "🎧", caption: "LISTEN", bg1: "#4ecdc4", bg2: "#2c7da0" },
+  { id: "gg", label: "GG", icon: "🏆", caption: "GG!", bg1: "#f5b841", bg2: "#d97706" },
+  { id: "laugh", label: "Haha", icon: "😂", caption: "HAHA", bg1: "#f7c948", bg2: "#e07a24" },
+  { id: "love", label: "Love", icon: "❤️", caption: "LOVE", bg1: "#ff6b9d", bg2: "#c92a5b" },
+  { id: "thumbsup", label: "Nice", icon: "👍", caption: "NICE!", bg1: "#5ad8a6", bg2: "#1f9d74" },
+  { id: "cool", label: "Cool", icon: "😎", caption: "COOL", bg1: "#63b3ed", bg2: "#3b5bdb" },
+  { id: "wow", label: "Mind Blown", icon: "🤯", caption: "WHOA!", bg1: "#c084fc", bg2: "#7e22ce" },
+  { id: "coffee", label: "Coffee", icon: "☕", caption: "COFFEE", bg1: "#c88a55", bg2: "#7c4a26" },
+  { id: "party", label: "Party", icon: "🎉", caption: "PARTY!", bg1: "#ff7eb3", bg2: "#7c5cff" },
+  { id: "wave", label: "Hello", icon: "👋", caption: "HELLO!", bg1: "#60d394", bg2: "#2d9cdb" },
+  { id: "rocket", label: "Rocket", icon: "🚀", caption: "LET'S GO", bg1: "#6c8cff", bg2: "#4338ca" },
+  { id: "hundred", label: "100%", icon: "💯", caption: "100%", bg1: "#ff6b6b", bg2: "#b91c1c" },
+  { id: "music", label: "Vibes", icon: "🎵", caption: "VIBES", bg1: "#a78bfa", bg2: "#5b21b6" },
+  { id: "sleepy", label: "Sleepy", icon: "😴", caption: "ZZZ...", bg1: "#64748b", bg2: "#334155" },
+];
+
+const BUILTIN_STICKER_MAP = new Map(BUILTIN_STICKERS.map((s) => [s.id, s]));
+
+function builtinStickerDataUri(stickerId) {
+  const s = BUILTIN_STICKER_MAP.get(stickerId);
+  if (!s) return "/public/default-avatar.svg";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+    <defs>
+      <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="${s.bg1}"/>
+        <stop offset="100%" stop-color="${s.bg2}"/>
+      </linearGradient>
+    </defs>
+    <rect x="10" y="10" width="140" height="140" rx="34" fill="url(#g)" stroke="#ffffff33" stroke-width="4"/>
+    <text x="80" y="92" text-anchor="middle" font-size="64">${s.icon}</text>
+    <rect x="28" y="114" width="104" height="24" rx="12" fill="#0d1017aa"/>
+    <text x="80" y="131" text-anchor="middle" fill="#ffffff" font-family="Inter,Segoe UI,sans-serif" font-size="13" font-weight="800" letter-spacing="1">${s.caption}</text>
+  </svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
 
 let selfAvatarId = "";
 let canManage = false;
 let replyTarget = null;
+let pendingFiles = [];
+let customStickers = [];
+let activeStickerTab = "builtin";
+let isSending = false;
+let dragDepth = 0;
+
 const renderedIds = new Set();
 const messageStore = new Map();
 let lastRenderedDayKey = "";
+
+const fmtBytes = (n) => {
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  const index = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
+  return `${(n / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
+};
 
 async function req(url, options = {}) {
   const response = await fetch(url, options);
@@ -27,6 +103,11 @@ async function req(url, options = {}) {
 function showError(text = "") {
   errorLine.textContent = text;
   errorLine.classList.toggle("error", Boolean(text));
+}
+
+function showStickerStatus(text = "", isError = false) {
+  stickerStatus.textContent = text;
+  stickerStatus.classList.toggle("error", isError);
 }
 
 function isNearBottom() {
@@ -65,17 +146,38 @@ function formatTime(iso) {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function summaryForMessage(msg) {
+  const snippet = (msg.message || "").replace(/\s+/g, " ").trim();
+  if (snippet) return snippet.length > 140 ? `${snippet.slice(0, 137)}...` : snippet;
+  if (msg.sticker) return `[Sticker] ${msg.sticker.label || "Sticker"}`;
+  if (msg.attachments?.length) {
+    const first = msg.attachments[0];
+    const kind = first.kind ? first.kind[0].toUpperCase() + first.kind.slice(1) : "Media";
+    const extra = msg.attachments.length > 1 ? ` (+${msg.attachments.length - 1})` : "";
+    return `[${kind}] ${first.name || ""}${extra}`.trim();
+  }
+  return "Message";
+}
+
 function setReply(message) {
   replyTarget = message;
   if (!message) {
     replyBanner.classList.add("hidden");
     return;
   }
-  const snippet = message.message.replace(/\s+/g, " ").trim();
   replyAuthor.textContent = `Replying to ${message.username}`;
-  replyText.textContent = snippet.length > 140 ? `${snippet.slice(0, 137)}...` : snippet;
+  replyText.textContent = summaryForMessage(message);
   replyBanner.classList.remove("hidden");
   chatInput.focus();
+}
+
+function openLightbox(url, name) {
+  lightboxTitle.textContent = name || "Image preview";
+  lightboxImage.src = url;
+  lightboxImage.alt = name || "Chat image";
+  lightboxDownload.href = url;
+  lightboxDownload.setAttribute("download", name || "image");
+  if (!lightbox.open) lightbox.showModal();
 }
 
 function jumpToMessage(messageId) {
@@ -93,9 +195,82 @@ function renderEmptyState() {
   messagesRoot.replaceChildren();
   const empty = document.createElement("p");
   empty.className = "chat-empty";
-  empty.textContent = "No messages yet. Say hello to start the conversation.";
+  empty.textContent = "No messages yet. Say hello, share media, or send a sticker to start the conversation.";
   messagesRoot.append(empty);
   lastRenderedDayKey = "";
+}
+
+function renderMediaList(attachments) {
+  if (!attachments || !attachments.length) return null;
+  const wrap = document.createElement("div");
+  const allImages = attachments.length > 1 && attachments.every((a) => a.kind === "image");
+  wrap.className = `chat-media-list${allImages ? " multi-images" : ""}`;
+
+  for (const att of attachments) {
+    if (att.kind === "image") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chat-media-image-btn";
+      btn.setAttribute("aria-label", `View ${att.name}`);
+      const img = document.createElement("img");
+      img.className = "chat-media-image";
+      img.src = att.url;
+      img.alt = att.name || "Shared image";
+      img.loading = "lazy";
+      btn.append(img);
+      btn.addEventListener("click", () => openLightbox(att.url, att.name));
+      wrap.append(btn);
+    } else if (att.kind === "video") {
+      const video = document.createElement("video");
+      video.className = "chat-media-video";
+      video.src = att.url;
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      wrap.append(video);
+    } else if (att.kind === "audio") {
+      const card = document.createElement("div");
+      card.className = "chat-media-audio";
+      const head = document.createElement("div");
+      head.className = "chat-audio-head";
+      const title = document.createElement("span");
+      title.className = "chat-audio-title";
+      title.textContent = att.name || "Audio file";
+      title.title = att.name || "";
+      const meta = document.createElement("span");
+      meta.className = "chat-audio-meta";
+      const size = document.createElement("span");
+      size.textContent = fmtBytes(att.size);
+      const dl = document.createElement("a");
+      dl.className = "chat-audio-download";
+      dl.href = att.url;
+      dl.setAttribute("download", att.name || "audio");
+      dl.textContent = "Download";
+      meta.append(size, dl);
+      head.append(title, meta);
+      const audio = document.createElement("audio");
+      audio.src = att.url;
+      audio.controls = true;
+      audio.preload = "metadata";
+      card.append(head, audio);
+      wrap.append(card);
+    }
+  }
+  return wrap;
+}
+
+function renderStickerElement(sticker) {
+  if (!sticker || !sticker.id) return null;
+  const wrap = document.createElement("div");
+  wrap.className = "chat-sticker-wrap";
+  const img = document.createElement("img");
+  img.className = "chat-sticker-img";
+  img.src = sticker.type === "custom" ? sticker.url : builtinStickerDataUri(sticker.id);
+  img.alt = sticker.label || "Sticker";
+  img.title = sticker.label || "Sticker";
+  img.loading = "lazy";
+  wrap.append(img);
+  return wrap;
 }
 
 function appendMessageElement(msg) {
@@ -115,8 +290,9 @@ function appendMessageElement(msg) {
   }
 
   const isSelf = Boolean(selfAvatarId && msg.avatar_id === selfAvatarId);
+  const isPureSticker = Boolean(msg.sticker && !msg.message && !(msg.attachments && msg.attachments.length));
   const item = document.createElement("article");
-  item.className = `chat-item${isSelf ? " self" : ""}`;
+  item.className = `chat-item${isSelf ? " self" : ""}${isPureSticker ? " is-sticker" : ""}`;
   item.dataset.messageId = msg.id;
 
   const avatar = document.createElement("img");
@@ -160,10 +336,18 @@ function appendMessageElement(msg) {
     bubble.append(quote);
   }
 
-  const body = document.createElement("p");
-  body.className = "chat-text";
-  body.textContent = msg.message;
-  bubble.append(body);
+  const stickerEl = renderStickerElement(msg.sticker);
+  if (stickerEl) bubble.append(stickerEl);
+
+  const mediaEl = renderMediaList(msg.attachments);
+  if (mediaEl) bubble.append(mediaEl);
+
+  if (msg.message) {
+    const body = document.createElement("p");
+    body.className = "chat-text";
+    body.textContent = msg.message;
+    bubble.append(body);
+  }
 
   const actions = document.createElement("div");
   actions.className = "chat-actions";
@@ -221,13 +405,296 @@ function removeMessage(messageId) {
 
 function resizeInput() {
   chatInput.style.height = "auto";
-  chatInput.style.height = `${Math.min(chatInput.scrollHeight, 150)}px`;
+  chatInput.style.height = `${Math.min(chatInput.scrollHeight, 130)}px`;
+}
+
+function revokePendingUrls() {
+  for (const item of pendingFiles) {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  }
+}
+
+function renderAttachmentTray() {
+  attachmentTray.replaceChildren();
+  attachmentTray.classList.toggle("hidden", pendingFiles.length === 0);
+  pendingFiles.forEach((item, index) => {
+    const chip = document.createElement("div");
+    chip.className = "staged-media-chip";
+
+    let thumb;
+    if (item.kind === "image" && item.previewUrl) {
+      thumb = document.createElement("img");
+      thumb.className = "staged-media-thumb";
+      thumb.src = item.previewUrl;
+      thumb.alt = "";
+    } else {
+      thumb = document.createElement("span");
+      thumb.className = "staged-media-thumb";
+      thumb.textContent = item.kind === "video" ? "🎬" : "🎵";
+      thumb.setAttribute("aria-hidden", "true");
+    }
+
+    const info = document.createElement("div");
+    info.className = "staged-media-info";
+    const name = document.createElement("strong");
+    name.textContent = item.file.name;
+    name.title = item.file.name;
+    const size = document.createElement("small");
+    size.textContent = `${item.kind.toUpperCase()} · ${fmtBytes(item.file.size)}`;
+    info.append(name, size);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "staged-media-remove";
+    remove.textContent = "✕";
+    remove.setAttribute("aria-label", `Remove ${item.file.name}`);
+    remove.disabled = isSending;
+    remove.addEventListener("click", () => {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      pendingFiles = pendingFiles.filter((_entry, i) => i !== index);
+      renderAttachmentTray();
+    });
+
+    chip.append(thumb, info, remove);
+    attachmentTray.append(chip);
+  });
+}
+
+function detectFileKind(file) {
+  const mime = (file.type || "").toLowerCase();
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  if (mime.startsWith("image/") || ["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) return "image";
+  if (mime.startsWith("audio/") || ["mp3", "wav", "ogg", "opus", "m4a", "flac", "aac"].includes(ext)) return "audio";
+  if (mime.startsWith("video/") || ["mp4", "webm", "mov", "m4v", "ogv"].includes(ext)) return "video";
+  return null;
+}
+
+function stageFiles(fileList) {
+  showError("");
+  const incoming = [...fileList];
+  if (!incoming.length) return;
+  for (const file of incoming) {
+    if (pendingFiles.length >= MAX_ATTACHMENTS) {
+      showError(`You can attach up to ${MAX_ATTACHMENTS} files per message.`);
+      break;
+    }
+    const kind = detectFileKind(file);
+    if (!kind) {
+      showError(`Unsupported file: ${file.name}. Use image, video, or audio files.`);
+      continue;
+    }
+    pendingFiles.push({
+      file,
+      kind,
+      previewUrl: kind === "image" ? URL.createObjectURL(file) : null,
+    });
+  }
+  renderAttachmentTray();
+}
+
+function setComposerDisabled(disabled) {
+  isSending = disabled;
+  sendButton.disabled = disabled;
+  chatInput.disabled = disabled;
+  attachBtn.disabled = disabled;
+  stickerBtn.disabled = disabled;
+  renderAttachmentTray();
+}
+
+function postMultipartMessage(formData) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/chat/messages");
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable) return;
+      const pct = Math.min(99, Math.round((event.loaded / event.total) * 100));
+      uploadLabel.textContent = "Uploading media…";
+      uploadPercent.textContent = `${pct}%`;
+      uploadBar.style.width = `${pct}%`;
+    };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch { /* handled below */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.error || `Upload failed (${xhr.status}).`));
+    };
+    xhr.onerror = () => reject(new Error("Connection interrupted while uploading media."));
+    xhr.send(formData);
+  });
+}
+
+async function sendMessage() {
+  if (isSending) return;
+  const text = chatInput.value.trim();
+  if (!text && pendingFiles.length === 0) return;
+
+  showError("");
+  closeStickerPicker();
+  setComposerDisabled(true);
+
+  try {
+    let result;
+    if (pendingFiles.length > 0) {
+      const body = new FormData();
+      if (text) body.append("message", text);
+      if (replyTarget?.id) body.append("reply_to_id", replyTarget.id);
+      for (const item of pendingFiles) body.append("files", item.file, item.file.name);
+      uploadProgress.classList.remove("hidden");
+      uploadPercent.textContent = "0%";
+      uploadBar.style.width = "0%";
+      result = await postMultipartMessage(body);
+    } else {
+      const payload = { message: text };
+      if (replyTarget?.id) payload.reply_to_id = replyTarget.id;
+      result = await req("/api/chat/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    }
+    chatInput.value = "";
+    resizeInput();
+    revokePendingUrls();
+    pendingFiles = [];
+    setReply(null);
+    if (result.message) {
+      appendMessageElement(result.message);
+      scrollToBottom(true);
+    }
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    uploadProgress.classList.add("hidden");
+    setComposerDisabled(false);
+    chatInput.focus();
+  }
+}
+
+async function sendSticker(stickerType, stickerId) {
+  if (isSending) return;
+  showError("");
+  closeStickerPicker();
+  setComposerDisabled(true);
+  try {
+    const payload = { sticker_type: stickerType, sticker_id: stickerId };
+    if (replyTarget?.id) payload.reply_to_id = replyTarget.id;
+    const result = await req("/api/chat/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    setReply(null);
+    if (result.message) {
+      appendMessageElement(result.message);
+      scrollToBottom(true);
+    }
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    setComposerDisabled(false);
+    chatInput.focus();
+  }
+}
+
+function renderStickerGrid() {
+  stickerGrid.replaceChildren();
+  showStickerStatus("");
+  tabBuiltin.classList.toggle("active", activeStickerTab === "builtin");
+  tabBuiltin.setAttribute("aria-selected", String(activeStickerTab === "builtin"));
+  tabCustom.classList.toggle("active", activeStickerTab === "custom");
+  tabCustom.setAttribute("aria-selected", String(activeStickerTab === "custom"));
+
+  if (activeStickerTab === "builtin") {
+    for (const s of BUILTIN_STICKERS) {
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "sticker-tile";
+      tile.title = s.label;
+      const img = document.createElement("img");
+      img.src = builtinStickerDataUri(s.id);
+      img.alt = s.label;
+      const label = document.createElement("span");
+      label.textContent = s.label;
+      tile.append(img, label);
+      tile.addEventListener("click", () => void sendSticker("builtin", s.id));
+      stickerGrid.append(tile);
+    }
+    return;
+  }
+
+  if (!customStickers.length) {
+    const empty = document.createElement("p");
+    empty.className = "sticker-empty";
+    empty.textContent = "No custom stickers yet. Click “+ Add sticker” to upload PNG, WEBP, or GIF stickers.";
+    stickerGrid.append(empty);
+    return;
+  }
+
+  for (const s of [...customStickers].reverse()) {
+    const tile = document.createElement("div");
+    tile.className = "sticker-tile";
+    tile.setAttribute("role", "button");
+    tile.tabIndex = 0;
+    tile.title = s.label;
+    const img = document.createElement("img");
+    img.src = s.url;
+    img.alt = s.label;
+    img.loading = "lazy";
+    const label = document.createElement("span");
+    label.textContent = s.label;
+    tile.append(img, label);
+    tile.addEventListener("click", () => void sendSticker("custom", s.id));
+    tile.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        void sendSticker("custom", s.id);
+      }
+    });
+
+    if (canManage || (selfAvatarId && s.owner_avatar_id === selfAvatarId)) {
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "sticker-tile-delete";
+      del.textContent = "✕";
+      del.title = "Delete custom sticker";
+      del.setAttribute("aria-label", `Delete sticker ${s.label}`);
+      del.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        del.disabled = true;
+        try {
+          const data = await req(`/api/chat/stickers/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+          customStickers = data.custom_stickers || [];
+          renderStickerGrid();
+        } catch (error) {
+          showStickerStatus(error.message, true);
+          del.disabled = false;
+        }
+      });
+      tile.append(del);
+    }
+    stickerGrid.append(tile);
+  }
+}
+
+function openStickerPicker() {
+  stickerPicker.classList.remove("hidden");
+  stickerBtn.classList.add("active");
+  stickerBtn.setAttribute("aria-expanded", "true");
+  renderStickerGrid();
+}
+
+function closeStickerPicker() {
+  stickerPicker.classList.add("hidden");
+  stickerBtn.classList.remove("active");
+  stickerBtn.setAttribute("aria-expanded", "false");
 }
 
 async function loadMessages(scrollDown = true) {
   const data = await req("/api/chat/messages");
   selfAvatarId = data.user.folder_name || "";
   canManage = Boolean(data.can_manage);
+  customStickers = data.custom_stickers || [];
   $("#username").textContent = data.user.username;
   $("#users-link").classList.toggle("hidden", !canManage);
   $("#monitor-link").classList.toggle("hidden", !canManage);
@@ -238,37 +705,8 @@ async function loadMessages(scrollDown = true) {
     messageStore.set(msg.id, msg);
   }
   rebuildMessageList();
+  if (!stickerPicker.classList.contains("hidden")) renderStickerGrid();
   if (scrollDown) scrollToBottom(false);
-}
-
-async function sendMessage() {
-  const text = chatInput.value.trim();
-  if (!text) return;
-  showError("");
-  sendButton.disabled = true;
-  chatInput.disabled = true;
-  try {
-    const payload = { message: text };
-    if (replyTarget?.id) payload.reply_to_id = replyTarget.id;
-    const result = await req("/api/chat/messages", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    chatInput.value = "";
-    resizeInput();
-    setReply(null);
-    if (result.message) {
-      appendMessageElement(result.message);
-      scrollToBottom(true);
-    }
-  } catch (error) {
-    showError(error.message);
-  } finally {
-    sendButton.disabled = false;
-    chatInput.disabled = false;
-    chatInput.focus();
-  }
 }
 
 chatForm.addEventListener("submit", (event) => {
@@ -284,10 +722,82 @@ chatInput.addEventListener("keydown", (event) => {
   }
 });
 
+chatInput.addEventListener("paste", (event) => {
+  const items = event.clipboardData?.files;
+  if (items && items.length) {
+    event.preventDefault();
+    stageFiles(items);
+  }
+});
+
+attachBtn.addEventListener("click", () => chatFileInput.click());
+chatFileInput.addEventListener("change", () => {
+  if (chatFileInput.files?.length) {
+    stageFiles(chatFileInput.files);
+    chatFileInput.value = "";
+  }
+});
+
+stickerBtn.addEventListener("click", () => {
+  if (stickerPicker.classList.contains("hidden")) openStickerPicker();
+  else closeStickerPicker();
+});
+closeStickerBtn.addEventListener("click", closeStickerPicker);
+tabBuiltin.addEventListener("click", () => { activeStickerTab = "builtin"; renderStickerGrid(); });
+tabCustom.addEventListener("click", () => { activeStickerTab = "custom"; renderStickerGrid(); });
+uploadStickerBtn.addEventListener("click", () => stickerUploadInput.click());
+
+stickerUploadInput.addEventListener("change", async () => {
+  const file = stickerUploadInput.files?.[0];
+  stickerUploadInput.value = "";
+  if (!file) return;
+  showStickerStatus("Uploading sticker…");
+  uploadStickerBtn.disabled = true;
+  try {
+    const body = new FormData();
+    body.append("sticker", file, file.name);
+    const data = await req("/api/chat/stickers", { method: "POST", body });
+    customStickers = data.custom_stickers || [];
+    activeStickerTab = "custom";
+    renderStickerGrid();
+    showStickerStatus("Sticker added.");
+  } catch (error) {
+    showStickerStatus(error.message, true);
+  } finally {
+    uploadStickerBtn.disabled = false;
+  }
+});
+
+chatShell.addEventListener("dragenter", (event) => {
+  if (!event.dataTransfer?.types?.includes("Files")) return;
+  event.preventDefault();
+  dragDepth += 1;
+  dropOverlay.classList.remove("hidden");
+});
+chatShell.addEventListener("dragover", (event) => {
+  if (!event.dataTransfer?.types?.includes("Files")) return;
+  event.preventDefault();
+});
+chatShell.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropOverlay.classList.add("hidden");
+});
+chatShell.addEventListener("drop", (event) => {
+  event.preventDefault();
+  dragDepth = 0;
+  dropOverlay.classList.add("hidden");
+  if (event.dataTransfer?.files?.length) stageFiles(event.dataTransfer.files);
+});
+
 $("#cancel-reply").addEventListener("click", () => setReply(null));
 jumpLatest.addEventListener("click", () => scrollToBottom(true));
 messagesRoot.addEventListener("scroll", () => {
   if (isNearBottom()) jumpLatest.classList.add("hidden");
+});
+
+$("#lightbox-close").addEventListener("click", () => lightbox.close());
+lightbox.addEventListener("click", (event) => {
+  if (event.target === lightbox) lightbox.close();
 });
 
 function setConnectionState(live, label) {
@@ -315,6 +825,14 @@ try {
   });
   socket.on("chat:deleted", (data) => {
     if (data?.id) removeMessage(data.id);
+  });
+  socket.on("chat:stickers-updated", (data) => {
+    if (Array.isArray(data?.custom_stickers)) {
+      customStickers = data.custom_stickers;
+      if (!stickerPicker.classList.contains("hidden") && activeStickerTab === "custom") {
+        renderStickerGrid();
+      }
+    }
   });
 } catch {
   setConnectionState(false, "REST mode");
