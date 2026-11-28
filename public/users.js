@@ -166,10 +166,6 @@ $("#confirm-delete").addEventListener("click", async (event) => {
 });
 
 $("#delete-user-dialog").addEventListener("close", () => { pendingDelete = null; });
-$("#logout").addEventListener("click", async () => {
-  try { await req("/api/logout", { method: "POST" }); }
-  finally { location.replace("/"); }
-});
 
 req("/api/me").then((data) => {
   $("#username").textContent = data.user.username;
@@ -177,8 +173,3 @@ req("/api/me").then((data) => {
   if (!data.config) location.replace("/");
 }).catch(() => location.replace("/"));
 loadUsers().catch((error) => say("#users-message", error.message, true));
-(() => {
-  const script = document.createElement("script");
-  script.src = "/public/navigation.js";
-  document.body.append(script);
-})();

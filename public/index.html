@@ -13,20 +13,21 @@
     <aside id="sidebar" class="sidebar" inert aria-hidden="true">
       <div class="brand"><span class="brand-mark">D</span><span>D2NC Studios</span></div>
       <nav>
-        <a class="nav-link active" href="/">Overview</a>
+        <a class="nav-link active" aria-current="page" href="/">Overview</a>
         <a class="nav-link" href="/file-manager">File manager</a>
         <a class="nav-link" href="/settings">Settings</a>
         <a id="users-link" class="nav-link hidden" href="/users">Users</a>
         <a id="monitor-link" class="nav-link hidden" href="/system-monitor">System monitoring</a>
+        <a class="nav-link" href="/account">Account</a>
       </nav>
-      <div class="sidebar-bottom"><button id="logout" class="text-button">Sign out</button></div>
+      <div class="sidebar-bottom"><button id="logout" class="text-button" type="button">Sign out</button></div>
     </aside>
     <main class="main-area">
       <header class="topbar">
-        <button id="menu-toggle" class="icon-button" aria-label="Toggle navigation">&#9776;</button>
+        <button id="menu-toggle" class="icon-button" type="button" aria-label="Toggle navigation">&#9776;</button>
         <div class="topbar-spacer"></div>
         <span class="presence"><i></i><span id="active-users">0 active users</span></span>
-        <button id="account-link" class="account-chip"><img id="avatar" src="/api/account/profile" alt=""><span id="username">Account</span></button>
+        <button id="account-link" class="account-chip" type="button"><img id="avatar" src="/api/account/profile" alt=""><span id="username">Account</span></button>
       </header>
       <div id="workspace-content" class="content workspace-content">
         <section class="welcome-row workspace-heading">
@@ -95,6 +96,7 @@
     </div>
   </dialog>
   <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+  <script src="/public/navigation.js" defer></script>
   <script src="/public/script.js" defer></script>
 </body>
 </html>

@@ -14,19 +14,20 @@
       <div class="brand"><span class="brand-mark">D</span><span>D2NC Studios</span></div>
       <nav>
         <a class="nav-link" href="/">Overview</a>
-        <a class="nav-link active" href="/file-manager">File manager</a>
+        <a class="nav-link active" aria-current="page" href="/file-manager">File manager</a>
         <a class="nav-link" href="/settings">Settings</a>
         <a id="users-link" class="nav-link hidden" href="/users">Users</a>
         <a id="monitor-link" class="nav-link hidden" href="/system-monitor">System monitoring</a>
+        <a class="nav-link" href="/account">Account</a>
       </nav>
-      <div class="sidebar-bottom"><button id="logout" class="text-button">Sign out</button></div>
+      <div class="sidebar-bottom"><button id="logout" class="text-button" type="button">Sign out</button></div>
     </aside>
     <main class="main-area">
       <header class="topbar">
-        <button id="menu-toggle" class="icon-button">&#9776;</button>
+        <button id="menu-toggle" class="icon-button" type="button" aria-label="Toggle navigation">&#9776;</button>
         <div class="topbar-spacer"></div>
         <span id="storage-short" class="muted"></span>
-        <button id="account-link" class="account-chip"><img src="/api/account/profile" alt=""><span id="username">Account</span></button>
+        <button id="account-link" class="account-chip" type="button"><img src="/api/account/profile" alt=""><span id="username">Account</span></button>
       </header>
       <div id="file-manager-content" class="content file-manager-content">
         <section class="manager-page-heading">
@@ -70,6 +71,7 @@
   </dialog>
   <div id="context-menu" class="context-menu hidden"></div>
   <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+  <script src="/public/navigation.js" defer></script>
   <script src="/public/file_manager.js" defer></script>
 </body>
 </html>

@@ -385,9 +385,6 @@ async function createFolder() {
   });
   if (name) await runAction("mkdir", { path: currentPath, name });
 }
-$("#logout").onclick = async () => { try { await requestJSON("/api/logout", { method: "POST" }); } finally { location.replace("/"); } };
-
-
 requestJSON("/api/me").then((data) => {
   $("#username").textContent = data.user.username;
   $("#storage-short").textContent = data.storage.unlimited ? `${formatBytes(data.storage.used_bytes)} used` : `${formatBytes(data.storage.used_bytes)} / ${data.storage.capacity_gb} GB`;
@@ -396,5 +393,4 @@ requestJSON("/api/me").then((data) => {
 }).catch(() => {});
 try { io({ transports: ["websocket"] }); } catch { /* active user presence is unavailable without Socket.IO */ }
 openFolder("");
-(() => { const script = document.createElement("script"); script.src = "/public/navigation.js"; document.body.append(script); })();
 

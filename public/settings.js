@@ -229,15 +229,5 @@ $("#feedback-form").onsubmit = async (event) => {
   }
 };
 
-$("#logout").onclick = async () => {
-  try { await req("/api/logout", { method: "POST" }); }
-  finally { location.replace("/"); }
-};
-
 load().catch((error) => say($("#config-result"), error.message, true));
 try { io({ transports: ["websocket"] }); } catch { /* socket.io may be offline */ }
-(() => {
-  const script = document.createElement("script");
-  script.src = "/public/navigation.js";
-  document.body.append(script);
-})();

@@ -181,6 +181,10 @@ async function start() {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Sign in to use the upload manager.");
     signedInEmail = data.user.email;
+    const username = document.querySelector("#username");
+    if (username) username.textContent = data.user.username;
+    document.querySelector("#users-link")?.classList.toggle("hidden", !data.config);
+    document.querySelector("#monitor-link")?.classList.toggle("hidden", !data.config);
     for (const task of (await uploadStore.all()).filter((item) => item.owner_email?.toLowerCase() === signedInEmail.toLowerCase())) {
       if (task.status === "blocked" && task.owner_email.toLowerCase() === signedInEmail.toLowerCase()) {
         await updateTask(task, { status: "queued", error: null });

@@ -128,11 +128,4 @@ try {
 } catch {
   $("#monitor-error").textContent = "Socket.IO client is unavailable.";
 }
-$("#logout").onclick = async () => {
-  try { await requestJSON("/api/logout", { method: "POST" }); }
-  finally { location.replace("/"); }
-};
-
-
-(() => { const script = document.createElement("script"); script.src = "/public/navigation.js"; document.body.append(script); })();
 

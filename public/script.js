@@ -425,10 +425,6 @@ $("#start-jobs").addEventListener("click", async () => {
   }
 });
 
-$("#logout").addEventListener("click", async () => {
-  try { await req("/api/logout", { method: "POST" }); } finally { location.replace("/"); }
-});
-
 try {
   const socket = io({ transports: ["websocket"] });
   socket.on("connect", () => refresh().catch(() => {}));
@@ -450,5 +446,4 @@ try {
 } catch { /* the REST API remains usable when a browser blocks the websocket client */ }
 
 refresh().catch((error) => showMessage(jobMessage, error.message, true));
-(() => { const script = document.createElement("script"); script.src = "/public/navigation.js"; document.body.append(script); })();
 

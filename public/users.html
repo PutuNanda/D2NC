@@ -17,17 +17,17 @@
         <a class="nav-link" href="/">Overview</a>
         <a class="nav-link" href="/file-manager">File manager</a>
         <a class="nav-link" href="/settings">Settings</a>
-        <a id="users-link" class="nav-link active" href="/users">Users</a>
+        <a id="users-link" class="nav-link active" aria-current="page" href="/users">Users</a>
         <a id="monitor-link" class="nav-link hidden" href="/system-monitor">System monitoring</a>
         <a class="nav-link" href="/account">Account</a>
       </nav>
-      <div class="sidebar-bottom"><button id="logout" class="text-button">Sign out</button></div>
+      <div class="sidebar-bottom"><button id="logout" class="text-button" type="button">Sign out</button></div>
     </aside>
     <main class="main-area">
       <header class="topbar">
-        <button id="menu-toggle" class="icon-button">&#9776;</button>
+        <button id="menu-toggle" class="icon-button" type="button" aria-label="Toggle navigation">&#9776;</button>
         <div class="topbar-spacer"></div>
-        <button id="account-link" class="account-chip"><img src="/api/account/profile" alt=""><span id="username">Account</span></button>
+        <button id="account-link" class="account-chip" type="button"><img src="/api/account/profile" alt=""><span id="username">Account</span></button>
       </header>
       <div class="content">
         <section class="welcome-row"><div><p class="eyebrow">ADMINISTRATION</p><h1>Users</h1><p class="muted">Add accounts and manage access, storage, and passwords.</p></div></section>
@@ -60,6 +60,7 @@
       <div class="action-row"><button id="cancel-delete" class="button button-subtle" value="cancel">Cancel</button><button id="confirm-delete" class="button danger-button" value="confirm">Delete user</button></div>
     </form>
   </dialog>
+  <script src="/public/navigation.js" defer></script>
   <script src="/public/users.js" defer></script>
 </body>
 </html>
