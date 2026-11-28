@@ -16,6 +16,8 @@
       <nav>
         <a class="nav-link" href="/">Overview</a>
         <a class="nav-link" href="/file-manager">File manager</a>
+        <a class="nav-link" href="/chat">Chat</a>
+        <a class="nav-link" href="/feedback">User feedback</a>
         <a class="nav-link active" aria-current="page" href="/settings">Settings</a>
         <a id="users-link" class="nav-link hidden" href="/users">Users</a>
         <a id="monitor-link" class="nav-link hidden" href="/system-monitor">System monitoring</a>
@@ -33,7 +35,7 @@
         <section class="welcome-row"><div><p class="eyebrow">PREFERENCES</p><h1>Settings</h1><p class="muted">Manage your workspace preferences and account settings.</p></div></section>
         <div id="user-settings" class="page-grid hidden">
           <section class="card"><div class="section-heading"><div><p class="eyebrow">ACCOUNT</p><h2>Your account</h2></div><a class="button button-subtle" href="/account">Manage account</a></div><p class="muted">Change your username, profile picture, and password in Account settings.</p></section>
-          <section class="card"><p class="eyebrow">FEEDBACK</p><h2>Send feedback</h2><p class="muted">Report a bug, share an idea, or request a feature. Your username, email, and server timestamp are included.</p><form id="feedback-form" class="form-grid"><div class="field full"><label for="feedback-message">Your message</label><textarea id="feedback-message" required maxlength="5000"></textarea></div><div class="field full"><button class="button">Send feedback</button></div></form><p id="feedback-result" class="inline-message"></p></section>
+          <section class="card"><div class="section-heading"><div><p class="eyebrow">USER FEEDBACK</p><h2>Send feedback</h2></div><a class="button button-subtle" href="/feedback">Open User feedback</a></div><p class="muted">Report a bug, share an idea, or request a feature from the User feedback page.</p></section>
         </div>
         <div id="admin-settings" class="page-grid hidden">
           <section class="card"><p class="eyebrow">SERVER CONFIGURATION</p><h2>Workspace limits</h2><form id="config-form" class="form-grid">
@@ -50,7 +52,6 @@
             <div class="action-row"><button id="save-model-properties" class="button" type="button">Save model profiles</button></div>
             <p id="model-properties-result" class="inline-message"></p>
           </section>
-          <section class="card"><p class="eyebrow">USER FEEDBACK</p><h2>Recent feedback</h2><div id="feedback-list" class="page-grid"></div></section>
         </div>
       </div>
     </main>

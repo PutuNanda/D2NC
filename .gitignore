@@ -1,6 +1,8 @@
 credentials/
 workspace/
 models/
+feedback/*.json
+chat/*.json
 .local/
 .pip-tmp/
 __pycache__/

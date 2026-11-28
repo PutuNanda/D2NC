@@ -12,31 +12,6 @@ function say(element, message, error = false) {
   element.classList.toggle("error", error);
 }
 
-function renderFeedback(items) {
-  const root = $("#feedback-list");
-  root.replaceChildren();
-  if (!items.length) {
-    const empty = document.createElement("p");
-    empty.className = "muted";
-    empty.textContent = "No feedback has been received.";
-    root.append(empty);
-    return;
-  }
-  for (const item of [...items].reverse()) {
-    const card = document.createElement("article");
-    card.className = "user-row feedback-row";
-    const heading = document.createElement("strong");
-    heading.textContent = `${item.username} | ${item.email}`;
-    const time = document.createElement("small");
-    time.className = "muted";
-    time.textContent = new Date(item.created_at).toLocaleString();
-    const body = document.createElement("p");
-    body.textContent = item.message;
-    card.append(heading, time, body);
-    root.append(card);
-  }
-}
-
 const modelProfiles = [
   { file: "htdemucs_6s.yaml", name: "Demucs v4 · htdemucs_6s.yaml", architecture: "demucs" },
   { file: "MDX23C-8KFFT-InstVoc_HQ.ckpt", name: "MDX23C · InstVoc HQ", architecture: "mdxc", batchMax: 8 },
@@ -165,7 +140,6 @@ async function load() {
   $("#max-ai").value = data.config.max_ai_running;
   $("#compute-device").value = data.config.compute_device;
   renderModelProperties(data.model_properties);
-  renderFeedback(data.feedback);
 }
 
 $("#config-form").onsubmit = async (event) => {
@@ -211,21 +185,6 @@ $("#save-model-properties").onclick = async () => {
     say($("#model-properties-result"), "Model profiles saved. New jobs use these values when processing starts.");
   } catch (error) {
     say($("#model-properties-result"), error.message, true);
-  }
-};
-
-$("#feedback-form").onsubmit = async (event) => {
-  event.preventDefault();
-  try {
-    await req("/api/feedback", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: $("#feedback-message").value }),
-    });
-    $("#feedback-message").value = "";
-    say($("#feedback-result"), "Thank you. Your feedback was sent.");
-  } catch (error) {
-    say($("#feedback-result"), error.message, true);
   }
 };
 

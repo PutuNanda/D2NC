@@ -40,9 +40,13 @@ if LOCAL_SITE_PACKAGES.is_dir():
 os.environ["PATH"] = str(USER_BIN_DIR) + os.pathsep + os.environ.get("PATH", "")
 PUBLIC_DIR = BASE_DIR / "public"
 CREDENTIALS_DIR = BASE_DIR / "credentials"
+FEEDBACK_DIR = BASE_DIR / "feedback"
+CHAT_DIR = BASE_DIR / "chat"
 USERS_PATH = CREDENTIALS_DIR / "main_users.json"
 TEMP_UUID_PATH = CREDENTIALS_DIR / "temporary_uuid.json"
-FEEDBACK_PATH = CREDENTIALS_DIR / "feedback.json"
+LEGACY_FEEDBACK_PATH = CREDENTIALS_DIR / "feedback.json"
+FEEDBACK_PATH = FEEDBACK_DIR / "feedback.json"
+CHAT_PATH = CHAT_DIR / "messages.json"
 MODEL_DIR = settings.MODEL_DIR
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"}
 FALLBACK_MODELS = ai_runtime.MODEL_CATALOG
@@ -50,6 +54,8 @@ UPLOAD_LOCK = threading.RLock()
 
 CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
 PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
+FEEDBACK_DIR.mkdir(parents=True, exist_ok=True)
+CHAT_DIR.mkdir(parents=True, exist_ok=True)
 file_manager.WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 env_values = settings.ensure_env_file()
@@ -73,6 +79,8 @@ socketio = SocketIO(app, async_mode="threading", cors_allowed_origins=None)
 logger = logging.getLogger("d2nc")
 USERS_LOCK = threading.RLock()
 TEMP_LOCK = threading.RLock()
+FEEDBACK_LOCK = threading.RLock()
+CHAT_LOCK = threading.RLock()
 ACTIVE_SOCKETS = {}
 ACTIVE_STARTED = {}
 ACTIVE_LOCK = threading.RLock()
@@ -436,6 +444,18 @@ def public_file(filename):
 @require_user
 def file_manager_page():
     return send_from_directory(PUBLIC_DIR, "file_manager.html")
+
+
+@app.get("/chat")
+@require_user
+def chat_page():
+    return send_from_directory(PUBLIC_DIR, "chat.html")
+
+
+@app.get("/feedback")
+@require_user
+def feedback_page():
+    return send_from_directory(PUBLIC_DIR, "feedback.html")
 
 
 @app.get("/settings")
@@ -827,6 +847,43 @@ def get_profile():
     return response
 
 
+def _load_feedback():
+    with FEEDBACK_LOCK:
+        FEEDBACK_DIR.mkdir(parents=True, exist_ok=True)
+        migrated = False
+        if not FEEDBACK_PATH.exists() and LEGACY_FEEDBACK_PATH.is_file():
+            raw = _read_json(LEGACY_FEEDBACK_PATH, [])
+            migrated = True
+        else:
+            raw = _read_json(FEEDBACK_PATH, [])
+        entries = raw if isinstance(raw, list) else []
+        changed = migrated
+        normalized = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                changed = True
+                continue
+            item = dict(entry)
+            if not isinstance(item.get("id"), str) or not item["id"].strip():
+                item["id"] = uuid.uuid4().hex
+                changed = True
+            normalized.append(item)
+        if changed:
+            _write_json(FEEDBACK_PATH, normalized)
+        return normalized
+
+
+@app.get("/api/feedback")
+@require_user
+def get_feedback():
+    user = current_user()
+    can_manage = is_verified_admin(user)
+    result = {"user": _public_user(user), "can_manage": can_manage}
+    if can_manage:
+        result["feedback"] = _load_feedback()
+    return jsonify(result)
+
+
 @app.post("/api/feedback")
 @require_user
 def feedback():
@@ -835,11 +892,159 @@ def feedback():
     message = str(data.get("message", "")).strip()
     if not message or len(message) > 5000:
         return jsonify(error="Feedback must be between 1 and 5,000 characters."), 400
-    entries = _read_json(FEEDBACK_PATH, [])
-    entries.append({"email": user["email"], "username": user["username"],
-                    "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "message": message})
-    _write_json(FEEDBACK_PATH, entries)
-    return jsonify(ok=True), 201
+    entry = {
+        "id": uuid.uuid4().hex,
+        "email": user["email"],
+        "username": user["username"],
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "message": message,
+    }
+    with FEEDBACK_LOCK:
+        entries = _load_feedback()
+        entries.append(entry)
+        _write_json(FEEDBACK_PATH, entries)
+    return jsonify(ok=True, entry=entry), 201
+
+
+@app.delete("/api/admin/feedback/<feedback_id>")
+@require_admin
+def delete_feedback(feedback_id):
+    with FEEDBACK_LOCK:
+        entries = _load_feedback()
+        remaining = [entry for entry in entries if entry.get("id") != feedback_id]
+        if len(remaining) == len(entries):
+            return jsonify(error="Feedback entry not found."), 404
+        _write_json(FEEDBACK_PATH, remaining)
+    return jsonify(ok=True, feedback=remaining)
+
+
+def _load_chat_messages():
+    with CHAT_LOCK:
+        CHAT_DIR.mkdir(parents=True, exist_ok=True)
+        raw = _read_json(CHAT_PATH, [])
+        entries = raw if isinstance(raw, list) else []
+        changed = False
+        normalized = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                changed = True
+                continue
+            item = dict(entry)
+            if not isinstance(item.get("id"), str) or not item["id"].strip():
+                item["id"] = uuid.uuid4().hex
+                changed = True
+            normalized.append(item)
+        if changed:
+            _write_json(CHAT_PATH, normalized)
+        return normalized
+
+
+def _public_chat_message(entry):
+    avatar_id = str(entry.get("avatar_id") or "")
+    reply_to = entry.get("reply_to")
+    public_reply = None
+    if isinstance(reply_to, dict) and reply_to.get("id"):
+        public_reply = {
+            "id": str(reply_to.get("id")),
+            "username": str(reply_to.get("username") or "Unknown"),
+            "message": str(reply_to.get("message") or ""),
+        }
+    return {
+        "id": str(entry.get("id") or ""),
+        "username": str(entry.get("username") or "User"),
+        "role": "admin" if entry.get("role") == "admin" else "user",
+        "avatar_id": avatar_id,
+        "avatar_url": f"/api/chat/avatar/{avatar_id}" if avatar_id else "/public/default-avatar.svg",
+        "message": str(entry.get("message") or ""),
+        "created_at": str(entry.get("created_at") or ""),
+        "reply_to": public_reply,
+    }
+
+
+@app.get("/api/chat/avatar/<folder_id>")
+@require_user
+def get_chat_avatar(folder_id):
+    target_user = next((item for item in load_users() if item.get("folder_name") == folder_id), None)
+    path = file_manager.profile_path(target_user) if target_user else None
+    if not path or not path.is_file():
+        response = send_file(PUBLIC_DIR / "default-avatar.svg", mimetype="image/svg+xml")
+    else:
+        response = send_file(path, mimetype="image/png", conditional=False)
+    response.headers["Cache-Control"] = "private, max-age=60"
+    return response
+
+
+@app.get("/api/chat/messages")
+@require_user
+def get_chat_messages():
+    user = current_user()
+    can_manage = is_verified_admin(user)
+    entries = _load_chat_messages()
+    return jsonify(
+        user=_public_user(user),
+        can_manage=can_manage,
+        active_users=_active_count(),
+        messages=[_public_chat_message(entry) for entry in entries],
+    )
+
+
+@app.post("/api/chat/messages")
+@require_user
+def post_chat_message():
+    user = current_user()
+    data = request.get_json(silent=True) or {}
+    message = str(data.get("message", "")).strip()
+    if not message or len(message) > 2000:
+        return jsonify(error="Message must be between 1 and 2,000 characters."), 400
+    reply_to_id = str(data.get("reply_to_id") or "").strip()
+    with CHAT_LOCK:
+        entries = _load_chat_messages()
+        reply_to = None
+        if reply_to_id:
+            target = next((item for item in entries if item.get("id") == reply_to_id), None)
+            if target:
+                snippet = str(target.get("message") or "").replace("\r\n", "\n").replace("\n", " ").strip()
+                if len(snippet) > 180:
+                    snippet = snippet[:177] + "..."
+                reply_to = {
+                    "id": target["id"],
+                    "username": str(target.get("username") or "User"),
+                    "message": snippet,
+                }
+        entry = {
+            "id": uuid.uuid4().hex,
+            "email": user["email"],
+            "username": user["username"],
+            "role": "admin" if is_verified_admin(user) else "user",
+            "avatar_id": user.get("folder_name", ""),
+            "message": message,
+            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "reply_to": reply_to,
+        }
+        entries.append(entry)
+        _write_json(CHAT_PATH, entries)
+    public_entry = _public_chat_message(entry)
+    socketio.emit("chat:message", public_entry)
+    return jsonify(ok=True, message=public_entry), 201
+
+
+@app.delete("/api/chat/messages/<message_id>")
+@require_user
+def delete_chat_message(message_id):
+    user = current_user()
+    can_manage = is_verified_admin(user)
+    with CHAT_LOCK:
+        entries = _load_chat_messages()
+        target = next((item for item in entries if item.get("id") == message_id), None)
+        if not target:
+            return jsonify(error="Message not found."), 404
+        is_owner = str(target.get("email") or "").casefold() == user["email"].casefold()
+        if not (is_owner or can_manage):
+            return jsonify(error="You can only delete your own messages."), 403
+        remaining = [item for item in entries if item.get("id") != message_id]
+        _write_json(CHAT_PATH, remaining)
+    socketio.emit("chat:deleted", {"id": message_id})
+    return jsonify(ok=True, id=message_id)
 
 
 @app.get("/api/settings")
@@ -850,7 +1055,6 @@ def get_settings():
     if result["can_manage"]:
         result["config"] = settings.get_config()
         result["model_properties"] = settings.get_model_properties()["models"]
-        result["feedback"] = _read_json(FEEDBACK_PATH, [])
     return jsonify(result)
 
 

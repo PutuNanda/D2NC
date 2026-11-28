@@ -5,6 +5,8 @@
   const SIDEBAR_ITEMS = [
     { href: "/", label: "Overview" },
     { href: "/file-manager", label: "File manager" },
+    { href: "/chat", label: "Chat" },
+    { href: "/feedback", label: "User feedback" },
     { href: "/settings", label: "Settings" },
     { href: "/users", label: "Users", id: "users-link", adminOnly: true },
     { href: "/system-monitor", label: "System monitoring", id: "monitor-link", adminOnly: true },
