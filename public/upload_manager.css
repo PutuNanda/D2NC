@@ -1,1 +1,22 @@
-.upload-manager-page{width:min(820px,100%);margin:0 auto;padding:24px}.upload-manager-page .card{margin-top:24px}.upload-manager-page h1{font-size:1.8rem}.upload-manager-page .muted{margin:9px 0 18px}.manager-queue{display:grid;gap:10px;margin-top:16px}.manager-upload{padding:14px;border:1px solid var(--line);border-radius:10px;background:#10151e}.manager-upload-heading{display:flex;justify-content:space-between;gap:14px;align-items:flex-start}.manager-upload-name{min-width:0;overflow-wrap:anywhere}.manager-upload-state{font-size:.78rem;color:#b5baff;text-transform:capitalize}.manager-upload-error{margin:8px 0;color:var(--red);font-size:.82rem;white-space:pre-wrap;overflow-wrap:anywhere}.manager-upload-progress{width:100%;height:7px;margin:11px 0 4px;accent-color:#9696ff}.manager-upload-actions{display:flex;gap:8px;margin-top:10px}.manager-upload small{color:var(--muted)}@media(max-width:620px){.upload-manager-page{padding:12px}.upload-manager-page .card{padding:17px}.manager-upload-heading{align-items:flex-start;flex-direction:column}}
+.upload-manager-page{width:100%;max-width:none;margin:0;padding:16px clamp(16px,2.2vw,28px) 32px}
+.upload-manager-page .card{margin:0}
+.upload-manager-page h1{font-size:1.22rem}
+.upload-manager-page .muted{margin:5px 0 12px}
+.manager-queue{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:12px}
+.manager-queue>.muted{grid-column:1/-1;margin:0}
+.manager-upload{padding:11px 13px;border:1px solid var(--line);border-radius:9px;background:#10151e}
+.manager-upload-heading{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.manager-upload-name{min-width:0;font-size:.84rem;overflow-wrap:anywhere}
+.manager-upload-state{font-size:.74rem;color:#b5baff;text-transform:capitalize}
+.manager-upload-error{margin:6px 0;color:var(--red);font-size:.78rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.manager-upload-progress{width:100%;height:6px;margin:8px 0 4px;accent-color:#9696ff}
+.manager-upload-actions{display:flex;gap:7px;margin-top:8px}
+.manager-upload small{color:var(--muted);font-size:.74rem}
+@media(max-width:900px){
+  .manager-queue{grid-template-columns:1fr}
+}
+@media(max-width:620px){
+  .upload-manager-page{padding:12px}
+  .upload-manager-page .card{padding:13px}
+  .manager-upload-heading{align-items:flex-start;flex-direction:column}
+}

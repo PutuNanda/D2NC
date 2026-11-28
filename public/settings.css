@@ -1,10 +1,28 @@
-.settings-page #config-form .button{width:100%}
-.settings-page .model-properties-intro{margin:8px 0 14px}
-.settings-page .model-property-card{padding:15px;border:1px solid var(--line);border-radius:11px;background:#111620}
-.settings-page .model-property-card h3{margin:0 0 3px;font-size:.98rem}
-.settings-page .model-property-filename{display:block;margin-bottom:13px;font-size:.75rem}
-.settings-page .model-property-grid{gap:10px}
+.settings-page .card{margin:0}
+.settings-page #user-settings{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.settings-page #config-form{grid-template-columns:repeat(4,minmax(0,1fr));align-items:end}
+.settings-page #config-form .button{width:auto;min-width:168px;justify-self:start}
+.settings-page .model-properties-intro{margin:4px 0 11px}
+.settings-page .model-properties-list{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:10px}
+.settings-page .model-property-card{padding:12px 13px;border:1px solid var(--line);border-radius:10px;background:#111620}
+.settings-page .model-property-card h3{margin:0 0 2px;font-size:.9rem}
+.settings-page .model-property-filename{display:block;margin-bottom:10px;font-size:.71rem}
+.settings-page .model-property-grid{gap:8px}
 .settings-page .model-property-field{align-content:start}
-.settings-page .model-property-field input[type=checkbox]{justify-self:start;width:18px;height:18px;padding:0;border:0;accent-color:#9696ff}
-.settings-page .model-property-field small{font-size:.72rem}
-.settings-page .model-property-note{margin:12px 0 0;font-size:.78rem}
+.settings-page .model-property-field input[type=checkbox]{justify-self:start;width:16px;height:16px;padding:0;border:0;accent-color:#9696ff}
+.settings-page .model-property-field small{font-size:.69rem;line-height:1.35}
+.settings-page .model-property-note{margin:9px 0 0;font-size:.73rem}
+@media(max-width:1280px){
+  .settings-page .model-properties-list{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:1040px){
+  .settings-page #config-form{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:820px){
+  .settings-page #user-settings,
+  .settings-page .model-properties-list{grid-template-columns:1fr}
+}
+@media(max-width:640px){
+  .settings-page #config-form{grid-template-columns:1fr}
+  .settings-page #config-form .button{width:100%}
+}
