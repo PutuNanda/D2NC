@@ -1,1 +1,46 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Not found · D2NC Studios</title><link rel="stylesheet" href="/public/style.css"></head><body><main class="error-page"><p class="eyebrow">D2NC STUDIOS</p><h1>404</h1><h2>Page not found</h2><p class="muted">The page you requested could not be found.</p><a class="button" href="/">Go to dashboard</a></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>404 · Page not found · D2NC Studios</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0d1017;--line:#283041;--text:#eef1f8;--muted:#929bad;--accent:#777ef2;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-synthesis:none}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:radial-gradient(ellipse at 65% -20%,#242c4b 0,transparent 45%),var(--bg);color:var(--text);font-size:14px;line-height:1.45}
+    a{color:inherit;text-decoration:none}
+    .error-card{width:min(100%,520px);display:grid;grid-template-columns:150px minmax(0,1fr);gap:20px;align-items:center;padding:22px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(145deg,#181e2a,#141923);box-shadow:0 18px 54px #0006}
+    .code-box{display:grid;place-items:center;gap:8px;padding:18px 12px;border:1px solid #2a3346;border-radius:10px;background:#10151e;text-align:center}
+    .brand{display:flex;align-items:center;gap:7px;font-size:.74rem;font-weight:750;color:var(--muted)}
+    .brand-mark{display:grid;place-items:center;width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#a39cff,#5a7fe8);font-size:.72rem;font-weight:900;color:#fff}
+    .code{margin:0;font-size:2.6rem;font-weight:800;line-height:1;letter-spacing:-.05em;background:linear-gradient(135deg,#c3c4ff,#7482f2);-webkit-background-clip:text;background-clip:text;color:transparent}
+    .copy{display:grid;gap:6px;min-width:0}
+    .eyebrow{margin:0;color:#9a9dff;font-size:.62rem;font-weight:800;letter-spacing:.14em}
+    h1{margin:0;font-size:1.2rem;letter-spacing:-.02em;line-height:1.25}
+    .muted{margin:0;color:var(--muted);font-size:.82rem}
+    .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .button{display:inline-flex;align-items:center;justify-content:center;padding:7px 13px;border:1px solid transparent;border-radius:8px;background:var(--accent);color:#fff;font-size:.8rem;font-weight:650;cursor:pointer;transition:background .16s ease}
+    .button:hover{background:#898fff}
+    .button-subtle{background:#232b3a;border-color:#30394c;color:#d9deeb}
+    .button-subtle:hover{background:#30394d}
+    @media(max-width:560px){.error-card{grid-template-columns:1fr;gap:14px;padding:18px;text-align:center}.actions{justify-content:center}}
+  </style>
+</head>
+<body>
+  <main class="error-card">
+    <div class="code-box">
+      <div class="brand"><span class="brand-mark">D</span><span>D2NC Studios</span></div>
+      <p class="code">404</p>
+    </div>
+    <div class="copy">
+      <p class="eyebrow">D2NC STUDIOS</p>
+      <h1>Page not found</h1>
+      <p class="muted">The page you requested could not be found.</p>
+      <div class="actions">
+        <a class="button" href="/">Go to dashboard</a>
+        <button class="button button-subtle" type="button" onclick="history.back()">Go back</button>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
