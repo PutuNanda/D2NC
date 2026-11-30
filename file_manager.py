@@ -122,6 +122,81 @@ def count_public_project_files(user):
     return count
 
 
+def public_item_size(source_user, relative):
+    pub_root = public_project_root(source_user)
+    source = safe_public_project_path(source_user, relative)
+    if source == pub_root:
+        raise ValueError("Select a file or folder to copy.")
+    if not source.exists():
+        raise FileNotFoundError("The requested file or folder was not found.")
+    if source.is_dir():
+        return source, _folder_size(source)
+    return source, source.stat().st_size
+
+
+def _unique_destination(dest_dir, name, is_dir):
+    candidate = dest_dir / name
+    if not candidate.exists():
+        return candidate
+    if is_dir:
+        stem, suffix = name, ""
+    else:
+        parsed = Path(name)
+        stem, suffix = parsed.stem, parsed.suffix
+    number = 2
+    while True:
+        candidate = dest_dir / f"{stem} ({number}){suffix}"
+        if not candidate.exists():
+            return candidate
+        number += 1
+
+
+def copy_public_item_to_workstation(source_user, viewer_user, relative):
+    source, _size = public_item_size(source_user, relative)
+    viewer_root = user_root(viewer_user)
+    workstation_dir = safe_path(viewer_user, "workstation")
+    workstation_dir.mkdir(exist_ok=True)
+    target = _unique_destination(workstation_dir, source.name, source.is_dir())
+    safe_path(viewer_user, target.relative_to(viewer_root).as_posix())
+
+    if source.is_dir() and (target == source or source in target.parents):
+        raise ValueError("A folder cannot be copied into itself.")
+
+    copied_files = 0
+    copied_bytes = 0
+
+    if source.is_file():
+        shutil.copy2(source, target)
+        record_upload(viewer_user, target)
+        copied_files = 1
+        copied_bytes = target.stat().st_size
+    else:
+        target.mkdir(parents=True, exist_ok=False)
+        pending = [(source, target)]
+        while pending:
+            src_dir, dst_dir = pending.pop()
+            for child in sorted(src_dir.iterdir(), key=lambda p: p.name.casefold()):
+                if child.name == "profile.png" or child.is_symlink():
+                    continue
+                dst_child = dst_dir / child.name
+                if child.is_dir():
+                    dst_child.mkdir(exist_ok=True)
+                    pending.append((child, dst_child))
+                elif child.is_file():
+                    shutil.copy2(child, dst_child)
+                    record_upload(viewer_user, dst_child)
+                    copied_files += 1
+                    copied_bytes += dst_child.stat().st_size
+
+    return {
+        "name": target.name,
+        "type": "folder" if target.is_dir() else "file",
+        "path": target.relative_to(viewer_root).as_posix(),
+        "size": copied_bytes,
+        "files_copied": copied_files,
+    }
+
+
 def metadata_path(user):
     folder = PROFILE_DIR / user["folder_name"]
     folder.mkdir(parents=True, exist_ok=True)

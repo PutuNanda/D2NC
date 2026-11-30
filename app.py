@@ -1557,6 +1557,33 @@ def preview_global_user_file(folder_id):
     return response
 
 
+@app.post("/api/global-users/<folder_id>/copy")
+@require_user
+def copy_global_user_item(folder_id):
+    viewer = current_user()
+    target = get_user_by_folder_id(folder_id)
+    if not target:
+        return jsonify(error="User not found."), 404
+    data = request.get_json(silent=True) or {}
+    rel_path = str(data.get("path") or "").strip()
+    if not rel_path:
+        return jsonify(error="Select a file or folder to add to your workspace."), 400
+    with UPLOAD_LOCK:
+        try:
+            _source, incoming_size = file_manager.public_item_size(target, rel_path)
+            capacity = float(viewer.get("storage_capacity_gb", 10))
+            if capacity:
+                used = _used_bytes(viewer)
+                if used + file_worker.reserved_bytes(viewer["folder_name"]) + incoming_size > int(capacity * (1024 ** 3)):
+                    return jsonify(error="Not enough storage available in your workspace for this copy."), 413
+            copied = file_manager.copy_public_item_to_workstation(target, viewer, rel_path)
+        except FileNotFoundError as exc:
+            return jsonify(error=str(exc)), 404
+        except (ValueError, OSError) as exc:
+            return jsonify(error=str(exc)), 400
+    return jsonify(ok=True, copied=copied, storage=_storage_info(viewer)), 201
+
+
 @app.get("/api/settings")
 @require_user
 def get_settings():

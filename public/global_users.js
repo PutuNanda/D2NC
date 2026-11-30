@@ -76,8 +76,8 @@ const fmtDate = (iso) => {
   });
 };
 
-async function req(url) {
-  const response = await fetch(url);
+async function req(url, options = {}) {
+  const response = await fetch(url, options);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Request failed.");
   return data;
@@ -94,9 +94,43 @@ function applyShellUser(data) {
   }
 }
 
-function setMessage(el, text = "", isError = false) {
+function setMessage(el, text = "", tone = "") {
   el.textContent = text;
+  const isError = tone === true || tone === "error";
+  const isSuccess = tone === "success";
   el.classList.toggle("error", isError && Boolean(text));
+  el.classList.toggle("success", isSuccess && Boolean(text));
+}
+
+async function copyItemToWorkspace(profile, item, buttonEl) {
+  const originalText = buttonEl.textContent;
+  buttonEl.disabled = true;
+  buttonEl.textContent = "Copying…";
+  setMessage(projectMessage, `Copying "${item.name}" to your Workstation…`);
+  try {
+    const result = await req(`/api/global-users/${encodeURIComponent(profile.id)}/copy`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: item.path }),
+    });
+    const copied = result.copied || {};
+    const destPath = copied.path || `workstation/${item.name}`;
+    const label = copied.type === "folder"
+      ? `Copied folder "${copied.name || item.name}" (${copied.files_copied || 0} file${copied.files_copied === 1 ? "" : "s"}) to ${destPath}.`
+      : `Copied "${copied.name || item.name}" to ${destPath}.`;
+    setMessage(projectMessage, label, "success");
+    buttonEl.textContent = "Added ✓";
+    buttonEl.classList.add("added");
+    setTimeout(() => {
+      buttonEl.textContent = originalText;
+      buttonEl.classList.remove("added");
+      buttonEl.disabled = false;
+    }, 2400);
+  } catch (error) {
+    setMessage(projectMessage, error.message, "error");
+    buttonEl.textContent = originalText;
+    buttonEl.disabled = false;
+  }
 }
 
 function fileIconFor(item) {
@@ -408,6 +442,15 @@ function renderProjectListing(profile, project) {
     const actions = document.createElement("div");
     actions.className = "gu-file-actions";
 
+    const addWorkspaceBtn = document.createElement("button");
+    addWorkspaceBtn.type = "button";
+    addWorkspaceBtn.className = "button button-subtle gu-add-workspace-btn";
+    addWorkspaceBtn.textContent = "Add to My Workspace";
+    addWorkspaceBtn.title = `Copy "${item.name}" directly to your Workstation folder`;
+    addWorkspaceBtn.addEventListener("click", () => {
+      void copyItemToWorkspace(profile, item, addWorkspaceBtn);
+    });
+
     if (item.type === "folder") {
       const openBtn = document.createElement("button");
       openBtn.type = "button";
@@ -416,7 +459,7 @@ function renderProjectListing(profile, project) {
       openBtn.addEventListener("click", () => {
         void loadPublicProfile(profile.id, item.path);
       });
-      actions.append(openBtn);
+      actions.append(openBtn, addWorkspaceBtn);
     } else {
       const encodedId = encodeURIComponent(profile.id);
       const encodedPath = encodeURIComponent(item.path);
@@ -452,7 +495,7 @@ function renderProjectListing(profile, project) {
       dlLink.href = downloadUrl;
       dlLink.setAttribute("download", item.name);
       dlLink.textContent = "Download";
-      actions.append(dlLink);
+      actions.append(addWorkspaceBtn, dlLink);
     }
 
     row.append(nameCell, sizeCell, modCell, actions);
