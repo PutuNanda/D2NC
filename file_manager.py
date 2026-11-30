@@ -10,16 +10,116 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 WORKSPACE_DIR = BASE_DIR / "workspace"
 PROFILE_DIR = BASE_DIR / "credentials" / "file_and_profile"
+PUBLIC_PROJECT_DIRNAME = "Public Project"
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v", ".ogv"}
 METADATA_LOCK = threading.RLock()
 
 
 def user_root(user):
     root = WORKSPACE_DIR / user["folder_name"]
     root.mkdir(parents=True, exist_ok=True)
-    for name in ("uploads", "workstation"):
+    for name in ("uploads", "workstation", PUBLIC_PROJECT_DIRNAME):
         (root / name).mkdir(exist_ok=True)
     return root.resolve()
+
+
+def public_project_root(user):
+    root = user_root(user)
+    pub = root / PUBLIC_PROJECT_DIRNAME
+    pub.mkdir(exist_ok=True)
+    return pub.resolve()
+
+
+def safe_public_project_path(user, relative=""):
+    pub_root = public_project_root(user)
+    raw = str(relative or "").replace("\\", "/").lstrip("/")
+    joined = pub_root / raw if raw else pub_root
+    # Reject symlinks anywhere along the path before resolving
+    check = pub_root
+    for part in Path(raw).parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError("That path is outside Public Project.")
+        check = check / part
+        if check.is_symlink():
+            raise ValueError("Symbolic links are not accessible.")
+    candidate = joined.resolve()
+    try:
+        candidate.relative_to(pub_root)
+    except ValueError as exc:
+        raise ValueError("That path is outside Public Project.") from exc
+    if candidate.name == "profile.png":
+        raise ValueError("Profile images are stored separately.")
+    return candidate
+
+
+def _preview_kind(ext):
+    ext = (ext or "").lower()
+    if ext in AUDIO_EXTENSIONS:
+        return "audio"
+    if ext in IMAGE_EXTENSIONS:
+        return "image"
+    if ext in VIDEO_EXTENSIONS:
+        return "video"
+    return ""
+
+
+def list_public_project(user, relative=""):
+    pub_root = public_project_root(user)
+    folder = safe_public_project_path(user, relative)
+    if not folder.exists() or not folder.is_dir():
+        raise FileNotFoundError("Folder not found.")
+    norm_rel = folder.relative_to(pub_root).as_posix()
+    if norm_rel == ".":
+        norm_rel = ""
+    items = []
+    for item in sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold())):
+        if item.name == "profile.png" or item.is_symlink():
+            continue
+        try:
+            stat = item.stat()
+        except OSError:
+            continue
+        rel = item.relative_to(pub_root).as_posix()
+        ext = item.suffix.lower() if item.is_file() else ""
+        items.append({
+            "name": item.name,
+            "path": rel,
+            "type": "folder" if item.is_dir() else "file",
+            "size": _folder_size(item) if item.is_dir() else stat.st_size,
+            "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
+            "extension": ext,
+            "preview_kind": _preview_kind(ext) if item.is_file() else "",
+        })
+    parent = Path(norm_rel).parent.as_posix() if norm_rel else ""
+    if parent == ".":
+        parent = ""
+    return {"path": norm_rel, "parent": parent, "items": items}
+
+
+def count_public_project_files(user):
+    pub_root = public_project_root(user)
+    count = 0
+    pending = [pub_root]
+    while pending:
+        current = pending.pop()
+        try:
+            for child in current.iterdir():
+                try:
+                    if child.name == "profile.png" or child.is_symlink():
+                        continue
+                    if child.is_dir():
+                        pending.append(child)
+                    elif child.is_file():
+                        count += 1
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return count
 
 
 def metadata_path(user):

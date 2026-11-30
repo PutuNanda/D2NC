@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Global Users · D2NC Studios</title>
+  <link rel="stylesheet" href="/public/style.css">
+  <link rel="stylesheet" href="/public/compact.css">
+  <link rel="stylesheet" href="/public/global_users.css">
+  <link rel="stylesheet" href="/public/navigation.css">
+</head>
+<body class="global-users-page compact-workspace-page">
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar" inert aria-hidden="true">
+      <div class="brand"><span class="brand-mark">D</span><span>D2NC Studios</span></div>
+      <nav>
+        <a class="nav-link" href="/">Overview</a>
+        <a class="nav-link" href="/file-manager">File manager</a>
+        <a class="nav-link" href="/chat">Chat</a>
+        <a class="nav-link active" aria-current="page" href="/global-users">Global Users</a>
+        <a class="nav-link" href="/feedback">User feedback</a>
+        <a class="nav-link" href="/settings">Settings</a>
+        <a id="users-link" class="nav-link hidden" href="/users">Users</a>
+        <a id="monitor-link" class="nav-link hidden" href="/system-monitor">System monitoring</a>
+        <a class="nav-link" href="/account">Account</a>
+      </nav>
+      <div class="sidebar-bottom"><button id="logout" class="text-button" type="button">Sign out</button></div>
+    </aside>
+    <main class="main-area">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-button" type="button" aria-label="Toggle navigation">&#9776;</button>
+        <div class="topbar-spacer"></div>
+        <span class="presence"><i></i><span id="active-users">0 active users</span></span>
+        <button id="account-link" class="account-chip" type="button"><img src="/api/account/profile" alt=""><span id="username">Account</span></button>
+      </header>
+      <div class="content">
+        <div id="directory-view">
+          <section class="welcome-row">
+            <div>
+              <p class="eyebrow">COMMUNITY</p>
+              <h1>Global Users</h1>
+              <p class="muted">Find registered users by username and browse their read-only Public Project folders.</p>
+            </div>
+            <span id="users-count" class="gu-pill">Loading…</span>
+          </section>
+
+          <section class="card gu-search-card">
+            <div class="gu-search-bar">
+              <div class="gu-search-input-wrap">
+                <svg class="gu-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <label class="sr-only" for="user-search">Search username</label>
+                <input id="user-search" type="search" autocomplete="off" placeholder="Search users by username…">
+                <button id="clear-search" class="gu-clear-btn hidden" type="button" aria-label="Clear search">&#10005;</button>
+              </div>
+              <button id="refresh-users" class="button button-subtle" type="button">Refresh</button>
+            </div>
+            <p id="directory-message" class="inline-message" aria-live="polite"></p>
+            <div id="global-users-grid" class="gu-grid" aria-live="polite"></div>
+          </section>
+        </div>
+
+        <div id="profile-view" class="hidden">
+          <div class="gu-profile-nav">
+            <button id="back-to-users" class="button button-subtle" type="button">&larr; Back to Global Users</button>
+            <span class="gu-pill gu-readonly-pill">Public Profile · Read-only</span>
+          </div>
+
+          <section class="card gu-profile-hero">
+            <button id="profile-avatar-btn" class="gu-profile-avatar-btn" type="button" title="Click to view and enlarge profile photo" aria-label="View profile photo">
+              <img id="profile-avatar" class="gu-profile-avatar" src="/public/default-avatar.svg" alt="">
+              <span class="gu-avatar-zoom-tag">View Photo</span>
+            </button>
+            <div class="gu-profile-info">
+              <p class="eyebrow">USER PROFILE</p>
+              <div class="gu-profile-title-row">
+                <h1 id="profile-username">User</h1>
+                <span id="profile-role-badge" class="gu-role-badge hidden">Admin</span>
+                <span id="profile-self-badge" class="gu-self-badge hidden">You</span>
+              </div>
+              <p id="profile-summary" class="muted">Loading public profile…</p>
+              <div class="gu-profile-actions">
+                <button id="view-profile-photo-btn" class="button button-subtle" type="button">View Profile Photo</button>
+                <a id="manage-own-files-link" class="button hidden" href="/file-manager">Manage in File Manager</a>
+              </div>
+            </div>
+          </section>
+
+          <section class="card gu-project-card">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">PUBLIC WORKSPACE</p>
+                <h2>Public Project</h2>
+              </div>
+              <div class="gu-project-head-actions">
+                <span class="gu-pill gu-readonly-pill">Read-only</span>
+                <button id="project-refresh" class="button button-subtle" type="button">Refresh</button>
+              </div>
+            </div>
+
+            <div class="gu-path-bar">
+              <button id="project-up" class="button button-subtle gu-up-btn" type="button" disabled>&uarr; Up</button>
+              <nav id="project-breadcrumbs" class="gu-breadcrumbs" aria-label="Public Project folder path"></nav>
+            </div>
+
+            <div class="gu-file-table-head" aria-hidden="true">
+              <span>Name</span>
+              <span>Size</span>
+              <span>Modified</span>
+              <span>Actions</span>
+            </div>
+            <div id="project-list" class="gu-file-list" aria-live="polite"></div>
+            <p id="project-message" class="inline-message" aria-live="polite"></p>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="photo-lightbox" class="gu-lightbox" aria-labelledby="lightbox-title">
+    <div class="gu-lightbox-head">
+      <h2 id="lightbox-title">Profile Photo</h2>
+      <div class="gu-lightbox-actions">
+        <div class="gu-zoom-controls" role="group" aria-label="Zoom controls">
+          <button id="lightbox-zoom-out" class="button button-subtle gu-zoom-btn" type="button" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
+          <button id="lightbox-zoom-reset" class="button button-subtle gu-zoom-level" type="button" title="Reset zoom (0)">100%</button>
+          <button id="lightbox-zoom-in" class="button button-subtle gu-zoom-btn" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
+        </div>
+        <a id="lightbox-download" class="button button-subtle" href="#" download>Download</a>
+        <button id="lightbox-close" class="button button-subtle" type="button">Close</button>
+      </div>
+    </div>
+    <div id="lightbox-stage" class="gu-lightbox-stage">
+      <img id="lightbox-image" class="gu-lightbox-image" src="" alt="" draggable="false">
+    </div>
+    <p class="gu-lightbox-hint">Click photo to zoom · Scroll or use +/- to adjust size</p>
+  </dialog>
+
+  <dialog id="media-preview-dialog" class="gu-media-dialog" aria-labelledby="media-preview-title">
+    <div class="gu-lightbox-head">
+      <h2 id="media-preview-title">File preview</h2>
+      <div class="gu-lightbox-actions">
+        <a id="media-preview-download" class="button button-subtle" href="#" download>Download</a>
+        <button id="media-preview-close" class="button button-subtle" type="button">Close</button>
+      </div>
+    </div>
+    <div id="media-preview-body" class="gu-media-body"></div>
+  </dialog>
+
+  <script src="/public/navigation.js" defer></script>
+  <script src="/public/global_users.js" defer></script>
+</body>
+</html>

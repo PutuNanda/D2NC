@@ -185,6 +185,26 @@ def get_user_by_email(email):
     return next((user for user in load_users() if user.get("email", "").casefold() == str(email or "").casefold()), None)
 
 
+def get_user_by_folder_id(folder_id):
+    fid = str(folder_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", fid):
+        return None
+    return next((user for user in load_users() if str(user.get("folder_name") or "") == fid), None)
+
+
+def _public_directory_user(user, viewer=None):
+    folder_id = str(user.get("folder_name") or "")
+    file_manager.public_project_root(user)
+    return {
+        "id": folder_id,
+        "username": str(user.get("username") or "User"),
+        "role": "admin" if user.get("status") == "admin" else "user",
+        "avatar_url": f"/api/chat/avatar/{folder_id}" if folder_id else "/public/default-avatar.svg",
+        "is_self": bool(viewer and folder_id and viewer.get("folder_name") == folder_id),
+        "public_files_count": file_manager.count_public_project_files(user),
+    }
+
+
 def current_user():
     email = session.get("email")
     if not email:
@@ -308,6 +328,7 @@ def _new_user(email, username, password, status="user", capacity=None):
     root = file_manager.user_root(user)
     root.joinpath("uploads").mkdir(exist_ok=True)
     root.joinpath("workstation").mkdir(exist_ok=True)
+    root.joinpath(file_manager.PUBLIC_PROJECT_DIRNAME).mkdir(exist_ok=True)
     return user
 
 
@@ -497,6 +518,13 @@ def file_manager_page():
 @require_user
 def chat_page():
     return send_from_directory(PUBLIC_DIR, "chat.html")
+
+
+@app.get("/global-users")
+@app.get("/global-users/<folder_id>")
+@require_user
+def global_users_page(folder_id=None):
+    return send_from_directory(PUBLIC_DIR, "global_users.html")
 
 
 @app.get("/feedback")
@@ -1441,6 +1469,92 @@ def delete_chat_message(message_id):
                 pass
     socketio.emit("chat:deleted", {"id": message_id})
     return jsonify(ok=True, id=message_id)
+
+
+SAFE_PUBLIC_PREVIEW_EXTENSIONS = (
+    file_manager.AUDIO_EXTENSIONS
+    | file_manager.IMAGE_EXTENSIONS
+    | file_manager.VIDEO_EXTENSIONS
+)
+
+
+@app.get("/api/global-users")
+@require_user
+def get_global_users():
+    viewer = current_user()
+    query = str(request.args.get("q") or "").strip().casefold()
+    users = load_users()
+    matched = []
+    for entry in sorted(users, key=lambda u: str(u.get("username") or "").casefold()):
+        username = str(entry.get("username") or "")
+        if query and query not in username.casefold():
+            continue
+        matched.append(_public_directory_user(entry, viewer))
+    return jsonify(
+        user=_public_user(viewer),
+        can_manage=is_verified_admin(viewer),
+        active_users=_active_count(),
+        users=matched,
+        total=len(users),
+    )
+
+
+@app.get("/api/global-users/<folder_id>")
+@require_user
+def get_global_user_profile(folder_id):
+    viewer = current_user()
+    target = get_user_by_folder_id(folder_id)
+    if not target:
+        return jsonify(error="User not found."), 404
+    rel_path = request.args.get("path", "")
+    try:
+        listing = file_manager.list_public_project(target, rel_path)
+    except (ValueError, FileNotFoundError) as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(
+        user=_public_user(viewer),
+        can_manage=is_verified_admin(viewer),
+        active_users=_active_count(),
+        profile=_public_directory_user(target, viewer),
+        project=listing,
+    )
+
+
+@app.get("/api/global-users/<folder_id>/download")
+@require_user
+def download_global_user_file(folder_id):
+    target = get_user_by_folder_id(folder_id)
+    if not target:
+        abort(404)
+    try:
+        path = file_manager.safe_public_project_path(target, request.args.get("path", ""))
+    except ValueError:
+        abort(404)
+    if not path.is_file():
+        abort(404)
+    response = send_file(path, conditional=True, as_attachment=True)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.get("/api/global-users/<folder_id>/preview")
+@require_user
+def preview_global_user_file(folder_id):
+    target = get_user_by_folder_id(folder_id)
+    if not target:
+        abort(404)
+    try:
+        path = file_manager.safe_public_project_path(target, request.args.get("path", ""))
+    except ValueError:
+        abort(404)
+    if not path.is_file():
+        abort(404)
+    allow_inline = path.suffix.lower() in SAFE_PUBLIC_PREVIEW_EXTENSIONS
+    response = send_file(path, conditional=True, as_attachment=not allow_inline)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if not allow_inline:
+        response.headers["Content-Security-Policy"] = "sandbox"
+    return response
 
 
 @app.get("/api/settings")

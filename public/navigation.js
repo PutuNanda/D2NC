@@ -6,6 +6,7 @@
     { href: "/", label: "Overview" },
     { href: "/file-manager", label: "File manager" },
     { href: "/chat", label: "Chat" },
+    { href: "/global-users", label: "Global Users" },
     { href: "/feedback", label: "User feedback" },
     { href: "/settings", label: "Settings" },
     { href: "/users", label: "Users", id: "users-link", adminOnly: true },
@@ -57,7 +58,7 @@
       link.textContent = item.label;
       if (item.id) link.id = item.id;
 
-      const isActive = currentPath === item.href;
+      const isActive = currentPath === item.href || (item.href !== "/" && currentPath.startsWith(`${item.href}/`));
       if (isActive) {
         link.classList.add("active");
         link.setAttribute("aria-current", "page");
