@@ -20,6 +20,8 @@ DEFAULTS = {
     "COMPUTE_DEVICE": "Auto",
 }
 
+MODEL_PROPERTIES_VERSION = 3
+
 MODEL_PROPERTIES_DEFAULTS = {
     "htdemucs_6s.yaml": {
         "output_format": "WAV",
@@ -27,7 +29,7 @@ MODEL_PROPERTIES_DEFAULTS = {
         "normalization": 0.9,
         "invert_spect": False,
         "demucs_overlap": 0.25,
-        "demucs_shifts": 1,
+        "demucs_shifts": 2,
         "demucs_segment_size": "Default",
     },
     "MDX23C-8KFFT-InstVoc_HQ.ckpt": {
@@ -35,18 +37,18 @@ MODEL_PROPERTIES_DEFAULTS = {
         "sample_rate": 48000,
         "normalization": 0.9,
         "invert_spect": True,
-        "mdxc_overlap": 2,
-        "mdxc_segment_size": 256,
+        "mdxc_overlap": 8,
+        "mdxc_segment_size": 1024,
         "mdxc_batch_size": 1,
-        "mdxc_override_model_segment_size": True,
+        "mdxc_override_model_segment_size": False,
     },
     "melband_roformer_inst_v2.ckpt": {
         "output_format": "WAV",
         "sample_rate": 48000,
         "normalization": 0.9,
         "invert_spect": True,
-        "mdxc_overlap": 2,
-        "mdxc_segment_size": 256,
+        "mdxc_overlap": 8,
+        "mdxc_segment_size": 1024,
         "mdxc_batch_size": 1,
         "mdxc_override_model_segment_size": False,
     },
@@ -231,13 +233,13 @@ def _normalize_model_properties(data):
                 raise ValueError("Override model segment size must be true or false.")
 
         normalized[filename] = profile
-    return {"version": 2, "models": normalized}
+    return {"version": MODEL_PROPERTIES_VERSION, "models": normalized}
 
 
 def ensure_model_properties_file():
     with MODEL_PROPERTIES_LOCK:
         if not MODEL_PROPERTIES_PATH.is_file():
-            _write_model_properties_file({"version": 2, "models": MODEL_PROPERTIES_DEFAULTS})
+            _write_model_properties_file({"version": MODEL_PROPERTIES_VERSION, "models": MODEL_PROPERTIES_DEFAULTS})
             return
         try:
             saved = json.loads(MODEL_PROPERTIES_PATH.read_text(encoding="utf-8"))
@@ -246,7 +248,8 @@ def ensure_model_properties_file():
         if not isinstance(saved, dict):
             return
         try:
-            if int(saved.get("version", 1)) >= 2:
+            version = int(saved.get("version", 1))
+            if version >= MODEL_PROPERTIES_VERSION:
                 return
         except (TypeError, ValueError):
             return
@@ -256,11 +259,26 @@ def ensure_model_properties_file():
         migrated = {}
         for filename, defaults in MODEL_PROPERTIES_DEFAULTS.items():
             profile = dict(profiles.get(filename, {})) if isinstance(profiles.get(filename, {}), dict) else {}
-            if profile.get("output_format", "FLAC") == "FLAC" and profile.get("sample_rate", 44100) == 44100:
+            if version < 2 and profile.get("output_format", "FLAC") == "FLAC" and profile.get("sample_rate", 44100) == 44100:
                 profile["output_format"] = "WAV"
                 profile["sample_rate"] = 48000
+            if version < 3:
+                if filename == "htdemucs_6s.yaml" and profile.get("demucs_shifts", 1) == 1:
+                    profile["demucs_shifts"] = 2
+                elif filename == "MDX23C-8KFFT-InstVoc_HQ.ckpt":
+                    if profile.get("mdxc_overlap", 2) == 2:
+                        profile["mdxc_overlap"] = 8
+                    if profile.get("mdxc_segment_size", 256) == 256:
+                        profile["mdxc_segment_size"] = 1024
+                    if profile.get("mdxc_override_model_segment_size", True) is True:
+                        profile["mdxc_override_model_segment_size"] = False
+                elif filename == "melband_roformer_inst_v2.ckpt":
+                    if profile.get("mdxc_overlap", 2) == 2:
+                        profile["mdxc_overlap"] = 8
+                    if profile.get("mdxc_segment_size", 256) == 256:
+                        profile["mdxc_segment_size"] = 1024
             migrated[filename] = {**defaults, **profile}
-        _write_model_properties_file({"version": 2, "models": migrated})
+        _write_model_properties_file({"version": MODEL_PROPERTIES_VERSION, "models": migrated})
 
 
 def get_model_properties():

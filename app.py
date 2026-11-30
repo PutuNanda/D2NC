@@ -51,7 +51,7 @@ CHAT_MEDIA_DIR = CHAT_DIR / "media"
 CHAT_STICKERS_DIR = CHAT_DIR / "stickers"
 CHAT_STICKERS_PATH = CHAT_DIR / "stickers.json"
 MODEL_DIR = settings.MODEL_DIR
-AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"}
+AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".opus", ".aac", ".wma", ".aiff", ".alac"}
 CHAT_IMAGE_EXTENSIONS = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -396,7 +396,7 @@ def _is_supported_audio_upload(item, extension):
         return head.startswith(b"ID3") or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)
     if extension == ".flac":
         return head.startswith(b"fLaC")
-    if extension == ".ogg":
+    if extension in {".ogg", ".opus"}:
         return head.startswith(b"OggS")
     if extension in {".m4a", ".alac"}:
         return head[4:8] == b"ftyp"
@@ -427,14 +427,31 @@ def _push_ai_setup(state):
 ai_runtime.on_update = _push_ai_setup
 
 
+def _probe_audio_file(ffprobe, source):
+    try:
+        probe = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries",
+             "format=duration:stream=channels", "-of", "json", str(source)],
+            capture_output=True, text=True, timeout=8, check=True,
+        )
+        details = json.loads(probe.stdout)
+        duration = float(details.get("format", {}).get("duration", 0))
+        streams = details.get("streams", [])
+        channels = int(streams[0].get("channels", 2)) if streams else 2
+        return duration, channels
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return 0.0, 0
+
+
 def _verify_batch_and_enqueue(user, entries):
     if not isinstance(entries, list) or not entries:
         raise ValueError("Choose at least one audio file to separate.")
-    if len(entries) > 100:
-        raise ValueError("Choose no more than 100 files in one batch.")
+    if len(entries) > 500:
+        raise ValueError("Choose no more than 500 files in one batch.")
     allowed_models = {item["file"] for item in FALLBACK_MODELS}
-    normalized = []
-    estimated = 0
+    model_map = {item["file"]: item for item in FALLBACK_MODELS}
+    model_profiles = settings.get_model_properties()["models"]
+    validated = []
     for entry in entries:
         if not isinstance(entry, dict):
             raise ValueError("Invalid file selection.")
@@ -446,37 +463,42 @@ def _verify_batch_and_enqueue(user, entries):
             raise ValueError("A selected audio file is missing or unsupported.")
         if model not in allowed_models:
             raise ValueError("Choose a supported separation model for every file.")
-        model_info = next(item for item in FALLBACK_MODELS if item["file"] == model)
+        validated.append((source, model))
+
+    ffprobe = shutil.which("ffprobe")
+    probe_results = {}
+    if ffprobe and validated:
+        unique_sources = list(dict.fromkeys(source for source, _model in validated))
+        if len(unique_sources) == 1:
+            probe_results[unique_sources[0]] = _probe_audio_file(ffprobe, unique_sources[0])
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(8, len(unique_sources))) as pool:
+                futures = {src: pool.submit(_probe_audio_file, ffprobe, src) for src in unique_sources}
+                for src, fut in futures.items():
+                    probe_results[src] = fut.result()
+
+    user_root = file_manager.user_root(user)
+    normalized = []
+    estimated = 0
+    for source, model in validated:
+        model_info = model_map[model]
         outputs = model_info["outputs"]
         source_bytes = source.stat().st_size
         estimated_file_bytes = source_bytes * outputs
         if source.suffix.lower() not in {".wav", ".aiff"}:
             estimated_file_bytes *= 12
-        ffprobe = shutil.which("ffprobe")
-        if ffprobe:
-            try:
-                probe = subprocess.run(
-                    [ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries",
-                     "format=duration:stream=channels", "-of", "json", str(source)],
-                    capture_output=True, text=True, timeout=20, check=True,
-                )
-                details = json.loads(probe.stdout)
-                duration = float(details.get("format", {}).get("duration", 0))
-                streams = details.get("streams", [])
-                channels = int(streams[0].get("channels", 2)) if streams else 2
-                sample_rate = settings.get_model_properties()["models"][model]["sample_rate"]
-                if math.isfinite(duration) and duration > 0 and channels > 0:
-                    estimated_file_bytes = max(
-                        estimated_file_bytes,
-                        math.ceil(duration * sample_rate * min(max(channels, 2), 6) * 4 * outputs),
-                    )
-            except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, json.JSONDecodeError):
-                if source.suffix.lower() not in {".wav", ".aiff"}:
-                    estimated_file_bytes = max(estimated_file_bytes, source_bytes * outputs * 12)
+        duration, channels = probe_results.get(source, (0.0, 0))
+        sample_rate = model_profiles[model]["sample_rate"]
+        if math.isfinite(duration) and duration > 0 and channels > 0:
+            estimated_file_bytes = max(
+                estimated_file_bytes,
+                math.ceil(duration * sample_rate * min(max(channels, 2), 6) * 4 * outputs),
+            )
         elif source.suffix.lower() not in {".wav", ".aiff"}:
             estimated_file_bytes = max(estimated_file_bytes, source_bytes * outputs * 12)
         estimated += estimated_file_bytes
-        normalized.append({"path": source.relative_to(file_manager.user_root(user)).as_posix(), "model": model,
+        normalized.append({"path": source.relative_to(user_root).as_posix(), "model": model,
                            "estimated_bytes": estimated_file_bytes})
     storage = _storage_info(user)
     hard_limit = None

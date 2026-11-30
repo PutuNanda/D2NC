@@ -56,7 +56,7 @@
             <span class="upload-mark">&#8593;</span>
             <span class="dropzone-copy"><strong>Choose one or more audio files</strong><small>WAV, MP3, M4A, FLAC, OGG, AAC, WMA, AIFF</small></span>
           </label>
-          <input id="audio-files" type="file" accept="audio/*,.flac,.ogg,.aiff,.alac" multiple hidden>
+          <input id="audio-files" type="file" accept="audio/*,.flac,.ogg,.opus,.aiff,.alac" multiple hidden>
           <div id="upload-staging-list" class="file-choices" aria-live="polite"></div>
           <div class="action-row upload-actions">
             <button id="upload-start" class="button" type="button" disabled>Upload selected files</button>
@@ -71,6 +71,17 @@
           <div class="section-heading">
             <div><p class="eyebrow">SEPARATION</p><h2>Choose files and models</h2></div>
             <button id="choose-files" class="button button-subtle" type="button">Browse files</button>
+          </div>
+          <div id="bulk-model-bar" class="bulk-model-bar hidden" aria-live="polite">
+            <label class="bulk-select-all">
+              <input id="select-all-files" type="checkbox">
+              <span>Select all</span>
+            </label>
+            <div class="bulk-model-controls">
+              <label class="sr-only" for="bulk-model-select">Choose model to apply to all audio</label>
+              <select id="bulk-model-select"></select>
+              <button id="apply-model-all" class="button button-subtle" type="button">Apply model to all audio</button>
+            </div>
           </div>
           <div id="file-choices" class="file-choices" aria-live="polite"></div>
           <div class="action-row separation-actions">
@@ -95,7 +106,11 @@
       </div>
       <div id="picker-crumbs" class="breadcrumbs"></div>
       <div id="picker-list" class="picker-list"></div>
-      <div class="action-row"><button id="add-picked-files" class="button" type="button">Add selected files</button><span id="picker-count" class="muted">No files selected</span></div>
+      <div class="action-row">
+        <button id="add-picked-files" class="button" type="button">Add selected files</button>
+        <button id="picker-select-all" class="button button-subtle" type="button">Select all in folder</button>
+        <span id="picker-count" class="muted">No files selected</span>
+      </div>
     </div>
   </dialog>
   <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>

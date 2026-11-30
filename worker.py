@@ -76,25 +76,165 @@ class WorkerManager:
 
     def _dispatch(self):
         while True:
+            started_snapshots = []
+            queued_snapshots = []
             with self.lock:
-                limit = settings.get_config()["max_ai_running"]
-                if self.pending and self.running < limit:
+                limit = max(1, settings.get_config()["max_ai_running"])
+                while self.pending and self.running < limit:
                     job_id = self.pending.popleft()
                     self.running += 1
                     job = self.jobs[job_id]
                     job.update(status="running", message="Starting audio separation.")
                     threading.Thread(target=self._run_job, args=(job_id,), daemon=True,
                                      name=f"audio-job-{job_id[:8]}").start()
-                    snapshot = dict(job)
+                    started_snapshots.append(dict(job))
+                if started_snapshots:
                     queued_snapshots = [dict(self.jobs[item]) for item in self.pending]
                 else:
-                    snapshot = None
-                    queued_snapshots = []
                     self.lock.wait(timeout=1)
-            if snapshot:
+            for snapshot in started_snapshots:
                 self.on_update(snapshot)
-                for queued in queued_snapshots:
-                    self.on_update(queued)
+            for queued in queued_snapshots:
+                self.on_update(queued)
+
+    def _transcode_to_wav(self, source, input_stage, sample_rate, job_id):
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return None, "ffmpeg is not available on this server."
+        clean_wav = Path(input_stage) / f"{source.stem}.wav"
+        cmd = [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel", "error",
+            "-y",
+            "-threads", "2",
+            "-err_detect", "ignore_err",
+            "-i", str(source),
+            "-vn", "-sn", "-dn",
+            "-c:a", "pcm_s24le",
+            "-ar", str(sample_rate),
+            str(clean_wav),
+        ]
+        self._raise_if_cancelled(job_id)
+        with tempfile.TemporaryFile(mode="w+b", dir=input_stage) as ff_log:
+            proc = subprocess.Popen(cmd, stdout=ff_log, stderr=subprocess.STDOUT)
+            with self.lock:
+                self.processes[job_id] = proc
+                cancel_on_start = job_id in self.cancel_requested
+            if cancel_on_start:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            try:
+                while proc.poll() is None:
+                    if self._is_cancel_requested(job_id):
+                        try:
+                            proc.terminate()
+                        except OSError:
+                            pass
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait()
+                        raise JobCancelled()
+                    try:
+                        proc.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                with self.lock:
+                    if self.processes.get(job_id) is proc:
+                        self.processes.pop(job_id, None)
+            self._raise_if_cancelled(job_id)
+            if proc.returncode != 0 or not clean_wav.is_file() or clean_wav.stat().st_size == 0:
+                detail = self._process_log_tail(ff_log, limit=800) or "ffmpeg failed to decode this audio file."
+                try:
+                    clean_wav.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return None, detail
+        return clean_wav, None
+
+    @staticmethod
+    def _is_libsndfile_input_error(detail):
+        lower = (detail or "").casefold()
+        return any(
+            marker in lower
+            for marker in (
+                "libsndfileerror",
+                "file is malformed",
+                "format not recognised",
+                "error opening",
+                "supported file format",
+            )
+        )
+
+    def _run_separator_subprocess(self, args, env, input_stage, temporary_output, job_id, model_file, device, disk_reservation):
+        with tempfile.TemporaryFile(mode="w+b", dir=input_stage) as process_log:
+            self._raise_if_cancelled(job_id)
+            process = subprocess.Popen(args, stdout=process_log, stderr=subprocess.STDOUT, env=env)
+            with self.lock:
+                self.processes[job_id] = process
+                cancel_on_start = job_id in self.cancel_requested
+            if cancel_on_start:
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
+            started = time.monotonic()
+            last_update = -30
+            last_space_check = -5
+            observed_staged_bytes = 0
+            try:
+                while process.poll() is None:
+                    if self._is_cancel_requested(job_id):
+                        try:
+                            process.terminate()
+                        except OSError:
+                            pass
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                        raise JobCancelled()
+                    elapsed = int(time.monotonic() - started)
+                    if elapsed - last_space_check >= 5:
+                        staged_bytes = self._directory_size(Path(temporary_output))
+                        growth = max(0, staged_bytes - observed_staged_bytes)
+                        if growth:
+                            with self.lock:
+                                self.disk_reserved = max(0, self.disk_reserved - growth)
+                                disk_reservation = max(0, disk_reservation - growth)
+                        observed_staged_bytes = max(observed_staged_bytes, staged_bytes)
+                        last_space_check = elapsed
+                    if elapsed - last_update >= 30:
+                        self._update(
+                            job_id,
+                            message=f"Running {model_file} on {device}. Elapsed {elapsed // 60}m {elapsed % 60:02d}s.",
+                        )
+                        last_update = elapsed
+                    try:
+                        process.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                with self.lock:
+                    if self.processes.get(job_id) is process:
+                        self.processes.pop(job_id, None)
+            self._raise_if_cancelled(job_id)
+            if process.returncode:
+                detail = self._process_log_tail(process_log) or "Audio separation failed."
+                if process.returncode in (-9, 137):
+                    detail = (
+                        "Process was terminated by the server (Out of Memory / OOM killer). "
+                        "Lower 'Maximum AI jobs running' in Settings or increase server RAM. "
+                        f"Last log: {detail[-600:]}"
+                    )
+                return False, detail[-2500:], disk_reservation
+        return True, "", disk_reservation
 
     def _run_job(self, job_id):
         with self.lock:
@@ -115,8 +255,23 @@ class WorkerManager:
             model_path = settings.MODEL_DIR / model_file
             env = os.environ.copy()
             device = ai_runtime.snapshot().get("device", "CPU")
+            limit = max(1, settings.get_config()["max_ai_running"])
             if device == "CPU":
                 env["CUDA_VISIBLE_DEVICES"] = ""
+                cpu_count = os.cpu_count() or 4
+                per_job_threads = max(1, cpu_count // limit)
+                for key in (
+                    "OMP_NUM_THREADS",
+                    "MKL_NUM_THREADS",
+                    "OPENBLAS_NUM_THREADS",
+                    "NUMEXPR_NUM_THREADS",
+                    "VECLIB_MAXIMUM_THREADS",
+                    "TORCH_NUM_THREADS",
+                ):
+                    env[key] = str(per_job_threads)
+                env["OMP_WAIT_POLICY"] = "PASSIVE"
+                env["OMP_PROC_BIND"] = "FALSE"
+                env["MKL_DYNAMIC"] = "FALSE"
             env["PYTHONUNBUFFERED"] = "1"
             self._update(job_id, message=f"Preparing {model_file} on {device}. Large models can take longer.")
             staging_root = file_manager.WORKSPACE_DIR / ".d2nc-temp"
@@ -131,83 +286,65 @@ class WorkerManager:
                     )
                 self.disk_reserved += required_bytes
                 disk_reservation = required_bytes
-            with tempfile.TemporaryDirectory(prefix=f"d2nc-separation-{job_id[:8]}-", dir=staging_root) as temporary_output:
-                env["TMPDIR"] = temporary_output
-                env["TMP"] = temporary_output
-                env["TEMP"] = temporary_output
+            with (
+                tempfile.TemporaryDirectory(prefix=f"d2nc-input-{job_id[:8]}-", dir=staging_root) as input_stage,
+                tempfile.TemporaryDirectory(prefix=f"d2nc-separation-{job_id[:8]}-", dir=staging_root) as temporary_output,
+            ):
+                env["TMPDIR"] = input_stage
+                env["TMP"] = input_stage
+                env["TEMP"] = input_stage
                 profile = settings.get_model_properties()["models"][model_file]
-                args = [executable, "--model_filename", model_file, "--output_dir", temporary_output,
-                        "--output_format", profile["output_format"],
-                        "--model_file_dir", str(model_path.parent),
-                        "--sample_rate", str(profile["sample_rate"]),
-                        "--normalization", str(profile["normalization"])]
+                base_args = [
+                    executable, "--model_filename", model_file, "--output_dir", temporary_output,
+                    "--output_format", profile["output_format"],
+                    "--model_file_dir", str(model_path.parent),
+                    "--sample_rate", str(profile["sample_rate"]),
+                    "--normalization", str(profile["normalization"]),
+                ]
                 if profile["invert_spect"]:
-                    args.append("--invert_spect")
+                    base_args.append("--invert_spect")
                 if model_file == "htdemucs_6s.yaml":
-                    args.extend(["--demucs_overlap", str(profile["demucs_overlap"]),
-                                 "--demucs_shifts", str(profile["demucs_shifts"])])
+                    base_args.extend(["--demucs_overlap", str(profile["demucs_overlap"]),
+                                      "--demucs_shifts", str(profile["demucs_shifts"])])
                     if profile["demucs_segment_size"] != "Default":
-                        args.extend(["--demucs_segment_size", profile["demucs_segment_size"]])
+                        base_args.extend(["--demucs_segment_size", profile["demucs_segment_size"]])
                 else:
-                    args.extend(["--mdxc_overlap", str(profile["mdxc_overlap"]),
-                                 "--mdxc_batch_size", str(profile["mdxc_batch_size"])])
+                    base_args.extend(["--mdxc_overlap", str(profile["mdxc_overlap"]),
+                                      "--mdxc_batch_size", str(profile["mdxc_batch_size"])])
                     if profile["mdxc_override_model_segment_size"]:
-                        args.extend(["--mdxc_segment_size", str(profile["mdxc_segment_size"]),
-                                     "--mdxc_override_model_segment_size"])
-                args.append(str(source))
-                with tempfile.TemporaryFile(mode="w+b", dir=temporary_output) as process_log:
-                    self._raise_if_cancelled(job_id)
-                    process = subprocess.Popen(args, stdout=process_log, stderr=subprocess.STDOUT, env=env)
-                    with self.lock:
-                        self.processes[job_id] = process
-                        cancel_on_start = job_id in self.cancel_requested
-                    if cancel_on_start:
-                        try:
-                            process.terminate()
-                        except OSError:
-                            pass
-                    started = time.monotonic()
-                    last_update = -30
-                    last_space_check = -5
-                    observed_staged_bytes = 0
-                    while process.poll() is None:
-                        if self._is_cancel_requested(job_id):
-                            try:
-                                process.terminate()
-                            except OSError:
-                                pass
-                            try:
-                                process.wait(timeout=10)
-                            except subprocess.TimeoutExpired:
-                                process.kill()
-                                process.wait()
-                            raise JobCancelled()
-                        elapsed = int(time.monotonic() - started)
-                        if elapsed - last_space_check >= 5:
-                            staged_bytes = self._directory_size(Path(temporary_output))
-                            growth = max(0, staged_bytes - observed_staged_bytes)
-                            if growth:
-                                with self.lock:
-                                    self.disk_reserved = max(0, self.disk_reserved - growth)
-                                    disk_reservation = max(0, disk_reservation - growth)
-                            observed_staged_bytes = max(observed_staged_bytes, staged_bytes)
-                            last_space_check = elapsed
-                        if elapsed - last_update >= 30:
-                            self._update(
-                                job_id,
-                                message=f"Running {model_file} on {device}. Elapsed {elapsed // 60}m {elapsed % 60:02d}s.",
-                            )
-                            last_update = elapsed
-                        try:
-                            process.wait(timeout=1)
-                        except subprocess.TimeoutExpired:
-                            continue
-                    with self.lock:
-                        self.processes.pop(job_id, None)
-                    self._raise_if_cancelled(job_id)
-                    if process.returncode:
-                        detail = self._process_log_tail(process_log) or "Audio separation failed."
-                        raise RuntimeError(detail[-2500:])
+                        base_args.extend(["--mdxc_segment_size", str(profile["mdxc_segment_size"]),
+                                          "--mdxc_override_model_segment_size"])
+
+                # Pre-decode compressed / container formats (e.g. WhatsApp .ogg Opus, .m4a, .aac)
+                # into clean PCM WAV so libsndfile never fails with "file is malformed".
+                input_audio = source
+                already_transcoded = False
+                if source.suffix.lower() != ".wav" and shutil.which("ffmpeg"):
+                    self._update(job_id, message=f"Converting {source.name} to clean WAV before {model_file}…")
+                    clean_wav, ff_err = self._transcode_to_wav(source, input_stage, profile["sample_rate"], job_id)
+                    if clean_wav is not None:
+                        input_audio = clean_wav
+                        already_transcoded = True
+                    elif ff_err:
+                        # Fall back to original source if ffmpeg had an unexpected error;
+                        # if audio-separator also fails we will report the root cause.
+                        pass
+
+                ok, detail, disk_reservation = self._run_separator_subprocess(
+                    [*base_args, str(input_audio)], env, input_stage, temporary_output,
+                    job_id, model_file, device, disk_reservation,
+                )
+                if not ok and not already_transcoded and self._is_libsndfile_input_error(detail) and shutil.which("ffmpeg"):
+                    self._update(job_id, message=f"Repairing audio container for {source.name} and retrying…")
+                    clean_wav, _ff_err = self._transcode_to_wav(source, input_stage, profile["sample_rate"], job_id)
+                    if clean_wav is not None:
+                        ok, detail, disk_reservation = self._run_separator_subprocess(
+                            [*base_args, str(clean_wav)], env, input_stage, temporary_output,
+                            job_id, model_file, device, disk_reservation,
+                        )
+                if not ok:
+                    raise RuntimeError(detail)
+
                 generated = [path for path in Path(temporary_output).rglob("*") if path.is_file()]
                 if not generated:
                     raise RuntimeError("The separator completed without producing output files.")

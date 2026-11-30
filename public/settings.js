@@ -179,7 +179,7 @@ $("#save-model-properties").onclick = async () => {
     const data = await req("/api/admin/model-properties", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ version: 2, models }),
+      body: JSON.stringify({ version: 3, models }),
     });
     renderModelProperties(data.model_properties);
     say($("#model-properties-result"), "Model profiles saved. New jobs use these values when processing starts.");

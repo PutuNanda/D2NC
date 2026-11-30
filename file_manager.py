@@ -11,7 +11,7 @@ BASE_DIR = Path(__file__).resolve().parent
 WORKSPACE_DIR = BASE_DIR / "workspace"
 PROFILE_DIR = BASE_DIR / "credentials" / "file_and_profile"
 PUBLIC_PROJECT_DIRNAME = "Public Project"
-AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"}
+AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".opus", ".aac", ".wma", ".aiff", ".alac"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v", ".ogv"}
 METADATA_LOCK = threading.RLock()
@@ -335,7 +335,7 @@ def list_directory(user, relative=""):
             "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
             "uploaded_at": metadata.get(rel, {}).get("uploaded_at"),
             "extension": item.suffix.lower() if item.is_file() else "",
-            "audio": item.suffix.lower() in {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".aiff", ".alac"},
+            "audio": item.suffix.lower() in AUDIO_EXTENSIONS,
         })
     parent = Path(relative).parent.as_posix() if relative else ""
     if parent == ".":

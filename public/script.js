@@ -5,10 +5,18 @@ const uploadStaging = $("#upload-staging-list");
 const jobMessage = $("#job-message");
 const fileChoices = $("#file-choices");
 const jobsList = $("#jobs-list");
+const bulkModelBar = $("#bulk-model-bar");
+const selectAllFiles = $("#select-all-files");
+const bulkModelSelect = $("#bulk-model-select");
+const applyModelAllBtn = $("#apply-model-all");
 let catalog = [];
 const jobs = new Map();
 const chosenFiles = new Map();
+const chosenModels = new Map();
+const chosenChecked = new Map();
 const pickerSelection = new Map();
+let pickerItemsInFolder = [];
+let bulkModelFile = "";
 let pendingUploads = [];
 let signedInEmail = "";
 let pickerPath = "";
@@ -17,6 +25,8 @@ let dismissedJobsStorageKey = "";
 let uploadInProgress = false;
 let activeUploadId = null;
 let uploadHideTimer = null;
+let renderJobsFrame = null;
+let refreshDebounceTimer = null;
 
 const fmtBytes = (n) => {
   if (!Number.isFinite(n) || n <= 0) return "0 B";
@@ -185,9 +195,66 @@ function updateAiStatus(state) {
   $("#start-jobs").disabled = !state?.models_ready;
 }
 
+function getModelDisplayName(modelFile) {
+  const found = catalog.find((m) => m.file === modelFile);
+  return found ? found.name : (modelFile || "model");
+}
+
+function updateSelectAllCheckbox(audioFiles) {
+  if (!selectAllFiles) return;
+  if (!audioFiles.length) {
+    selectAllFiles.checked = false;
+    selectAllFiles.indeterminate = false;
+    return;
+  }
+  const checkedCount = audioFiles.filter((file) => chosenChecked.get(file.path) !== false).length;
+  selectAllFiles.checked = checkedCount === audioFiles.length;
+  selectAllFiles.indeterminate = checkedCount > 0 && checkedCount < audioFiles.length;
+}
+
+function syncBulkModelControls(audioFiles) {
+  if (!bulkModelBar) return;
+  const showBulk = audioFiles.length > 1;
+  bulkModelBar.classList.toggle("hidden", !showBulk);
+  if (!showBulk) return;
+
+  if (!bulkModelFile || !catalog.some((m) => m.file === bulkModelFile)) {
+    const firstFile = audioFiles[0];
+    bulkModelFile = (firstFile && chosenModels.get(firstFile.path)) || catalog[0]?.file || "";
+  }
+
+  bulkModelSelect.replaceChildren();
+  for (const model of catalog) {
+    bulkModelSelect.add(new Option(`${model.name}${model.downloaded ? "" : " | preparing at startup"}`, model.file));
+  }
+  if (bulkModelFile) bulkModelSelect.value = bulkModelFile;
+
+  const modelName = getModelDisplayName(bulkModelSelect.value || bulkModelFile);
+  applyModelAllBtn.textContent = `Apply ${modelName} to all audio`;
+  updateSelectAllCheckbox(audioFiles);
+}
+
+function applyModelToAllAudio(modelFile, announce = true) {
+  if (!modelFile) return;
+  bulkModelFile = modelFile;
+  const audioFiles = [...chosenFiles.values()].filter((item) => item.type === "file" && item.audio);
+  for (const file of audioFiles) {
+    chosenModels.set(file.path, modelFile);
+    const select = fileChoices.querySelector(`select[data-model-for="${CSS.escape(file.path)}"]`);
+    if (select) select.value = modelFile;
+  }
+  if (bulkModelSelect) bulkModelSelect.value = modelFile;
+  const modelName = getModelDisplayName(modelFile);
+  if (applyModelAllBtn) applyModelAllBtn.textContent = `Apply ${modelName} to all audio`;
+  if (announce && audioFiles.length > 1) {
+    showMessage(jobMessage, `Applied ${modelName} to all ${audioFiles.length} audio files.`);
+  }
+}
+
 function renderFiles() {
   fileChoices.replaceChildren();
   const audioFiles = [...chosenFiles.values()].filter((item) => item.type === "file" && item.audio);
+  syncBulkModelControls(audioFiles);
   if (!audioFiles.length) {
     const empty = document.createElement("p");
     empty.className = "file-choice-empty";
@@ -195,12 +262,23 @@ function renderFiles() {
     fileChoices.append(empty);
     return;
   }
+  const defaultModel = bulkModelFile || catalog[0]?.file || "";
   for (const file of audioFiles) {
+    if (!chosenChecked.has(file.path)) chosenChecked.set(file.path, true);
+    const savedModel = chosenModels.get(file.path);
+    const selectedModel = catalog.some((m) => m.file === savedModel) ? savedModel : defaultModel;
+    if (selectedModel) chosenModels.set(file.path, selectedModel);
+
     const row = document.createElement("label");
     row.className = "file-choice";
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.dataset.path = file.path;
+    checkbox.checked = chosenChecked.get(file.path) !== false;
+    checkbox.addEventListener("change", () => {
+      chosenChecked.set(file.path, checkbox.checked);
+      updateSelectAllCheckbox(audioFiles);
+    });
     const title = document.createElement("span");
     title.className = "file-title";
     const name = document.createElement("strong");
@@ -213,9 +291,34 @@ function renderFiles() {
     for (const model of catalog) {
       select.add(new Option(`${model.name}${model.downloaded ? "" : " | preparing at startup"}`, model.file));
     }
+    if (selectedModel) select.value = selectedModel;
+    select.addEventListener("change", () => {
+      chosenModels.set(file.path, select.value);
+      bulkModelFile = select.value;
+      if (audioFiles.length > 1) {
+        bulkModelSelect.value = select.value;
+        applyModelAllBtn.textContent = `Apply ${getModelDisplayName(select.value)} to all audio`;
+      }
+    });
     row.append(checkbox, title, select);
     fileChoices.append(row);
   }
+  updateSelectAllCheckbox(audioFiles);
+}
+
+function scheduleRenderJobs() {
+  if (renderJobsFrame !== null) return;
+  renderJobsFrame = requestAnimationFrame(() => {
+    renderJobsFrame = null;
+    renderJobs([...jobs.values()]);
+  });
+}
+
+function scheduleRefresh() {
+  clearTimeout(refreshDebounceTimer);
+  refreshDebounceTimer = setTimeout(() => {
+    refresh().catch(() => {});
+  }, 500);
 }
 
 function renderJobs(items) {
@@ -287,6 +390,8 @@ async function refresh() {
   if (accountChanged) {
     loadDismissedJobs(signedInEmail);
     chosenFiles.clear();
+    chosenModels.clear();
+    chosenChecked.clear();
     jobs.clear();
   }
   $("#monitor-link").classList.toggle("hidden", !data.config);
@@ -333,6 +438,7 @@ async function loadPicker(path) {
   drawPickerBreadcrumbs(path);
   const root = $("#picker-list");
   root.replaceChildren();
+  pickerItemsInFolder = [];
   for (const item of data.items) {
     if (item.type === "file" && !item.audio) continue;
     const row = document.createElement("div");
@@ -344,8 +450,10 @@ async function loadPicker(path) {
       open.onclick = () => loadPicker(item.path);
       row.append(open);
     } else {
+      pickerItemsInFolder.push(item);
       const check = document.createElement("input");
       check.type = "checkbox";
+      check.dataset.pickerPath = item.path;
       check.checked = pickerSelection.has(item.path);
       check.onchange = () => {
         if (check.checked) pickerSelection.set(item.path, item);
@@ -364,6 +472,19 @@ async function loadPicker(path) {
   $("#picker-count").textContent = `${pickerSelection.size} file(s) selected`;
 }
 
+$("#picker-select-all")?.addEventListener("click", () => {
+  if (!pickerItemsInFolder.length) return;
+  const allSelected = pickerItemsInFolder.every((item) => pickerSelection.has(item.path));
+  for (const item of pickerItemsInFolder) {
+    if (allSelected) pickerSelection.delete(item.path);
+    else pickerSelection.set(item.path, item);
+  }
+  for (const box of $("#picker-list").querySelectorAll("input[type=checkbox]")) {
+    box.checked = pickerSelection.has(box.dataset.pickerPath);
+  }
+  $("#picker-count").textContent = `${pickerSelection.size} file(s) selected`;
+});
+
 $("#choose-files").addEventListener("click", async () => {
   try {
     pickerSelection.clear();
@@ -379,9 +500,32 @@ $("#add-picked-files").addEventListener("click", () => {
   chosenFiles.clear();
   for (const [path, file] of pickerSelection) {
     chosenFiles.set(path, file);
+    if (!chosenChecked.has(path)) chosenChecked.set(path, true);
+  }
+  for (const path of [...chosenModels.keys()]) {
+    if (!chosenFiles.has(path)) chosenModels.delete(path);
+  }
+  for (const path of [...chosenChecked.keys()]) {
+    if (!chosenFiles.has(path)) chosenChecked.delete(path);
   }
   renderFiles();
   $("#audio-picker").close();
+});
+
+selectAllFiles?.addEventListener("change", () => {
+  const checked = selectAllFiles.checked;
+  const audioFiles = [...chosenFiles.values()].filter((item) => item.type === "file" && item.audio);
+  for (const file of audioFiles) chosenChecked.set(file.path, checked);
+  for (const box of fileChoices.querySelectorAll("input[type=checkbox]")) box.checked = checked;
+  selectAllFiles.indeterminate = false;
+});
+
+bulkModelSelect?.addEventListener("change", () => {
+  applyModelToAllAudio(bulkModelSelect.value, true);
+});
+
+applyModelAllBtn?.addEventListener("click", () => {
+  applyModelToAllAudio(bulkModelSelect.value, true);
 });
 
 fileInput.addEventListener("change", () => {
@@ -402,6 +546,8 @@ $("#remove-selected-files").addEventListener("click", () => {
   for (const checkbox of selected) {
     const path = checkbox.dataset.path;
     chosenFiles.delete(path);
+    chosenModels.delete(path);
+    chosenChecked.delete(path);
   }
   renderFiles();
   showMessage(jobMessage, `${selected.length} file(s) removed from this list. The files remain in your workspace.`);
@@ -436,8 +582,8 @@ try {
   socket.on("job:update", (job) => {
     if (!dismissedJobs.has(job.id)) jobs.set(job.id, job);
     $("#queue-count").textContent = job.queue_count ?? $("#queue-count").textContent;
-    renderJobs([...jobs.values()]);
-    if (job.status === "complete") refresh().catch(() => {});
+    scheduleRenderJobs();
+    if (job.status === "complete") scheduleRefresh();
   });
   socket.on("ai:status", (state) => {
     updateAiStatus(state);
