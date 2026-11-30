@@ -27,10 +27,19 @@ const tabCustom = $("#tab-custom");
 const uploadStickerBtn = $("#upload-sticker-btn");
 const stickerUploadInput = $("#sticker-upload-input");
 const closeStickerBtn = $("#close-sticker-picker");
+const profileMenu = $("#profile-menu");
+const profileMenuAvatar = $("#profile-menu-avatar");
+const profileMenuName = $("#profile-menu-name");
+const profileMenuRole = $("#profile-menu-role");
+const profileMenuViewPhoto = $("#profile-menu-view-photo");
 const lightbox = $("#chat-lightbox");
 const lightboxTitle = $("#lightbox-title");
+const lightboxStage = $("#lightbox-stage");
 const lightboxImage = $("#lightbox-image");
 const lightboxDownload = $("#lightbox-download");
+const lightboxZoomOut = $("#lightbox-zoom-out");
+const lightboxZoomReset = $("#lightbox-zoom-reset");
+const lightboxZoomIn = $("#lightbox-zoom-in");
 
 const MAX_ATTACHMENTS = 4;
 
@@ -81,6 +90,19 @@ let customStickers = [];
 let activeStickerTab = "builtin";
 let isSending = false;
 let dragDepth = 0;
+let activeProfileTarget = null;
+let lightboxZoom = 1;
+let lightboxBaseWidth = 0;
+let lightboxBaseHeight = 0;
+let lightboxDragging = false;
+let lightboxDidDrag = false;
+let lightboxDragStartX = 0;
+let lightboxDragStartY = 0;
+let lightboxStartScrollLeft = 0;
+let lightboxStartScrollTop = 0;
+
+const LIGHTBOX_MIN_ZOOM = 1;
+const LIGHTBOX_MAX_ZOOM = 4;
 
 const renderedIds = new Set();
 const messageStore = new Map();
@@ -171,13 +193,115 @@ function setReply(message) {
   chatInput.focus();
 }
 
-function openLightbox(url, name) {
-  lightboxTitle.textContent = name || "Image preview";
+function closeProfileMenu() {
+  if (!profileMenu) return;
+  if (activeProfileTarget?.triggerEl) {
+    activeProfileTarget.triggerEl.setAttribute("aria-expanded", "false");
+  }
+  activeProfileTarget = null;
+  profileMenu.classList.add("hidden");
+}
+
+function positionProfileMenu(triggerEl, alignRight = false) {
+  const triggerRect = triggerEl.getBoundingClientRect();
+  const menuRect = profileMenu.getBoundingClientRect();
+  const margin = 10;
+  let left = alignRight ? triggerRect.right - menuRect.width : triggerRect.left;
+  left = Math.max(margin, Math.min(left, window.innerWidth - menuRect.width - margin));
+  let top = triggerRect.bottom + 6;
+  if (top + menuRect.height > window.innerHeight - margin) {
+    top = Math.max(margin, triggerRect.top - menuRect.height - 6);
+  }
+  profileMenu.style.left = `${Math.round(left)}px`;
+  profileMenu.style.top = `${Math.round(top)}px`;
+}
+
+function openProfileMenu(profile, triggerEl) {
+  if (activeProfileTarget && activeProfileTarget.triggerEl === triggerEl && !profileMenu.classList.contains("hidden")) {
+    closeProfileMenu();
+    return;
+  }
+  closeProfileMenu();
+  activeProfileTarget = { ...profile, triggerEl };
+  profileMenuAvatar.src = profile.avatarUrl || "/public/default-avatar.svg";
+  profileMenuName.textContent = profile.isSelf ? `${profile.username} (You)` : profile.username;
+  profileMenuRole.classList.toggle("hidden", profile.role !== "admin");
+  profileMenu.classList.remove("hidden");
+  triggerEl.setAttribute("aria-expanded", "true");
+  positionProfileMenu(triggerEl, Boolean(profile.isSelf));
+}
+
+function measureLightboxBaseSize() {
+  const wasZoomed = lightboxImage.classList.contains("is-zoomed");
+  if (wasZoomed) {
+    lightboxImage.classList.remove("is-zoomed");
+    lightboxImage.style.width = "";
+    lightboxImage.style.height = "";
+  }
+  const rect = lightboxImage.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) {
+    lightboxBaseWidth = rect.width;
+    lightboxBaseHeight = rect.height;
+  } else {
+    lightboxBaseWidth = lightboxImage.naturalWidth || 360;
+    lightboxBaseHeight = lightboxImage.naturalHeight || 360;
+  }
+}
+
+function applyLightboxZoom(nextZoom, preserveCenter = true) {
+  const clamped = Math.max(LIGHTBOX_MIN_ZOOM, Math.min(LIGHTBOX_MAX_ZOOM, Math.round(nextZoom * 100) / 100));
+  let ratioX = 0.5;
+  let ratioY = 0.5;
+  if (preserveCenter && lightboxStage.scrollWidth > 0 && lightboxStage.scrollHeight > 0 && lightboxZoom > 1) {
+    ratioX = (lightboxStage.scrollLeft + lightboxStage.clientWidth / 2) / lightboxStage.scrollWidth;
+    ratioY = (lightboxStage.scrollTop + lightboxStage.clientHeight / 2) / lightboxStage.scrollHeight;
+  }
+
+  lightboxZoom = clamped;
+  lightboxZoomReset.textContent = `${Math.round(lightboxZoom * 100)}%`;
+  lightboxZoomOut.disabled = lightboxZoom <= LIGHTBOX_MIN_ZOOM;
+  lightboxZoomIn.disabled = lightboxZoom >= LIGHTBOX_MAX_ZOOM;
+
+  if (lightboxZoom <= LIGHTBOX_MIN_ZOOM) {
+    lightboxImage.classList.remove("is-zoomed");
+    lightboxStage.classList.remove("is-zoomed", "is-dragging");
+    lightboxImage.style.width = "";
+    lightboxImage.style.height = "";
+    lightboxStage.scrollLeft = 0;
+    lightboxStage.scrollTop = 0;
+    return;
+  }
+
+  if (!lightboxBaseWidth || !lightboxBaseHeight) measureLightboxBaseSize();
+  lightboxImage.classList.add("is-zoomed");
+  lightboxStage.classList.add("is-zoomed");
+  lightboxImage.style.width = `${Math.round(lightboxBaseWidth * lightboxZoom)}px`;
+  lightboxImage.style.height = `${Math.round(lightboxBaseHeight * lightboxZoom)}px`;
+
+  requestAnimationFrame(() => {
+    lightboxStage.scrollLeft = Math.max(0, ratioX * lightboxStage.scrollWidth - lightboxStage.clientWidth / 2);
+    lightboxStage.scrollTop = Math.max(0, ratioY * lightboxStage.scrollHeight - lightboxStage.clientHeight / 2);
+  });
+}
+
+function openLightbox(url, name, options = {}) {
+  const isProfile = Boolean(options.isProfile);
+  const titleText = name || (isProfile ? "Profile Photo" : "Image preview");
+  const downloadName = options.downloadName || name || (isProfile ? "profile-photo.png" : "image");
+
+  lightboxBaseWidth = 0;
+  lightboxBaseHeight = 0;
+  applyLightboxZoom(1, false);
+  lightboxImage.classList.toggle("is-profile", isProfile);
+  lightboxTitle.textContent = titleText;
   lightboxImage.src = url;
-  lightboxImage.alt = name || "Chat image";
+  lightboxImage.alt = titleText;
   lightboxDownload.href = url;
-  lightboxDownload.setAttribute("download", name || "image");
+  lightboxDownload.setAttribute("download", downloadName);
   if (!lightbox.open) lightbox.showModal();
+  if (lightboxImage.complete && lightboxImage.naturalWidth > 0) {
+    requestAnimationFrame(measureLightboxBaseSize);
+  }
 }
 
 function jumpToMessage(messageId) {
@@ -295,20 +419,48 @@ function appendMessageElement(msg) {
   item.className = `chat-item${isSelf ? " self" : ""}${isPureSticker ? " is-sticker" : ""}`;
   item.dataset.messageId = msg.id;
 
+  const profileInfo = {
+    username: msg.username || "User",
+    role: msg.role || "user",
+    avatarUrl: msg.avatar_url || "/public/default-avatar.svg",
+    isSelf,
+  };
+
+  const avatarBtn = document.createElement("button");
+  avatarBtn.type = "button";
+  avatarBtn.className = "chat-avatar-btn";
+  avatarBtn.title = `View ${profileInfo.username} profile options`;
+  avatarBtn.setAttribute("aria-label", `Open profile menu for ${profileInfo.username}`);
+  avatarBtn.setAttribute("aria-haspopup", "menu");
+  avatarBtn.setAttribute("aria-expanded", "false");
+
   const avatar = document.createElement("img");
   avatar.className = "chat-avatar";
-  avatar.src = msg.avatar_url || "/public/default-avatar.svg";
+  avatar.src = profileInfo.avatarUrl;
   avatar.alt = "";
   avatar.loading = "lazy";
+  avatarBtn.append(avatar);
+  avatarBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openProfileMenu(profileInfo, avatarBtn);
+  });
 
   const bubble = document.createElement("div");
   bubble.className = "chat-bubble";
 
   const meta = document.createElement("div");
   meta.className = "chat-meta";
-  const author = document.createElement("span");
+  const author = document.createElement("button");
+  author.type = "button";
   author.className = "chat-author";
-  author.textContent = isSelf ? `${msg.username} (You)` : msg.username;
+  author.textContent = isSelf ? `${profileInfo.username} (You)` : profileInfo.username;
+  author.title = `View ${profileInfo.username} profile options`;
+  author.setAttribute("aria-haspopup", "menu");
+  author.setAttribute("aria-expanded", "false");
+  author.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openProfileMenu(profileInfo, author);
+  });
   meta.append(author);
   if (msg.role === "admin") {
     const badge = document.createElement("span");
@@ -379,7 +531,7 @@ function appendMessageElement(msg) {
   }
 
   bubble.append(actions);
-  item.append(avatar, bubble);
+  item.append(avatarBtn, bubble);
   messagesRoot.append(item);
   return true;
 }
@@ -792,7 +944,108 @@ chatShell.addEventListener("drop", (event) => {
 $("#cancel-reply").addEventListener("click", () => setReply(null));
 jumpLatest.addEventListener("click", () => scrollToBottom(true));
 messagesRoot.addEventListener("scroll", () => {
+  closeProfileMenu();
   if (isNearBottom()) jumpLatest.classList.add("hidden");
+});
+
+profileMenuViewPhoto.addEventListener("click", () => {
+  if (!activeProfileTarget) return;
+  const { username, avatarUrl } = activeProfileTarget;
+  closeProfileMenu();
+  const safeName = (username || "user").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "") || "user";
+  const ext = avatarUrl.endsWith(".svg") ? "svg" : "png";
+  openLightbox(avatarUrl, `${username} — Profile Photo`, {
+    isProfile: true,
+    downloadName: `${safeName}-profile.${ext}`,
+  });
+});
+
+document.addEventListener("click", (event) => {
+  if (!profileMenu.classList.contains("hidden") && !profileMenu.contains(event.target)) {
+    closeProfileMenu();
+  }
+});
+
+window.addEventListener("resize", closeProfileMenu);
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !profileMenu.classList.contains("hidden")) {
+    closeProfileMenu();
+    return;
+  }
+  if (!lightbox.open) return;
+  if (event.key === "+" || event.key === "=") {
+    event.preventDefault();
+    applyLightboxZoom(lightboxZoom + 0.5);
+  } else if (event.key === "-" || event.key === "_") {
+    event.preventDefault();
+    applyLightboxZoom(lightboxZoom - 0.5);
+  } else if (event.key === "0") {
+    event.preventDefault();
+    applyLightboxZoom(1);
+  }
+});
+
+lightboxImage.addEventListener("load", () => {
+  if (lightbox.open && lightboxZoom <= 1) measureLightboxBaseSize();
+});
+
+lightboxZoomIn.addEventListener("click", () => applyLightboxZoom(lightboxZoom + 0.5));
+lightboxZoomOut.addEventListener("click", () => applyLightboxZoom(lightboxZoom - 0.5));
+lightboxZoomReset.addEventListener("click", () => applyLightboxZoom(1));
+
+lightboxImage.addEventListener("click", () => {
+  if (lightboxDidDrag) {
+    lightboxDidDrag = false;
+    return;
+  }
+  applyLightboxZoom(lightboxZoom <= 1 ? 2 : 1);
+});
+
+lightboxStage.addEventListener("wheel", (event) => {
+  if (!lightbox.open) return;
+  event.preventDefault();
+  const delta = event.deltaY < 0 ? 0.25 : -0.25;
+  applyLightboxZoom(lightboxZoom + delta);
+}, { passive: false });
+
+lightboxStage.addEventListener("pointerdown", (event) => {
+  lightboxDidDrag = false;
+  if (lightboxZoom <= 1 || event.button !== 0) return;
+  lightboxDragging = true;
+  lightboxDragStartX = event.clientX;
+  lightboxDragStartY = event.clientY;
+  lightboxStartScrollLeft = lightboxStage.scrollLeft;
+  lightboxStartScrollTop = lightboxStage.scrollTop;
+  lightboxStage.classList.add("is-dragging");
+  lightboxStage.setPointerCapture(event.pointerId);
+});
+
+lightboxStage.addEventListener("pointermove", (event) => {
+  if (!lightboxDragging) return;
+  const dx = event.clientX - lightboxDragStartX;
+  const dy = event.clientY - lightboxDragStartY;
+  if (Math.abs(dx) > 4 || Math.abs(dy) > 4) lightboxDidDrag = true;
+  lightboxStage.scrollLeft = lightboxStartScrollLeft - dx;
+  lightboxStage.scrollTop = lightboxStartScrollTop - dy;
+});
+
+function stopLightboxDrag(event) {
+  if (!lightboxDragging) return;
+  lightboxDragging = false;
+  lightboxStage.classList.remove("is-dragging");
+  if (event?.pointerId !== undefined && lightboxStage.hasPointerCapture?.(event.pointerId)) {
+    lightboxStage.releasePointerCapture(event.pointerId);
+  }
+}
+
+lightboxStage.addEventListener("pointerup", stopLightboxDrag);
+lightboxStage.addEventListener("pointercancel", stopLightboxDrag);
+
+lightbox.addEventListener("close", () => {
+  lightboxDragging = false;
+  lightboxDidDrag = false;
+  applyLightboxZoom(1, false);
 });
 
 $("#lightbox-close").addEventListener("click", () => lightbox.close());
